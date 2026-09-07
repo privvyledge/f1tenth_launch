@@ -6,6 +6,12 @@ records session 3 and is the newest of the four.
 
 ---
 
+> **Superseded on the blocker, 2026-09-07 13:20.** Lab access was restored the
+> same day and gosling1 was surveyed live: see **`HANDBACK_charts_remaining.md`**,
+> which carries verified paths, bag contents and a per-chart verdict. Two things
+> below changed: the network blocker is gone, and `FIG-MAP-COMPARE` turns out to
+> have no producible input at all. Everything about the tooling (§3, §4) stands.
+
 ## 0. Headline: the remaining charts are blocked on the network, not on work
 
 **`BRIEF_charts_3.md` §5 says "nothing left in the queue needs the robot."
@@ -140,9 +146,10 @@ not because a slide asked for them. Neither was carded anywhere.
 - **Slide 0.4 carried a stale container image tag**, `humble-devel-08302026`.
   The repo's own fleet record (`CLAUDE.md`, 2026-09-04) names
   `humble-devel-09042026` as current and notes that 08302026 was never pushed on
-  its own. Updated, with the source note. **Confirm with the operator** — "which
-  image is on the car" is not derivable from this tree, and staged-and-pushed is
-  not the same as running.
+  its own. Updated, with the source note. **Confirmed on the machine 2026-09-07**:
+  `~/bolus_ws/f1tenth_launch.sh:22` reads
+  `IMAGE=privvyledge/f1tenth:humble-devel-09042026`, with the two older tags
+  commented out beneath it. The edit was right.
 - **`BRIEF_charts_3.md` §5's "nothing needs the robot"** — see §0.
 
 ## 6. Which claims have driven the real car
