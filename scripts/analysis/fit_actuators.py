@@ -31,8 +31,13 @@ Samples are excluded for three reasons, each reported: servo saturation beyond
 the mechanical bounds, VESC drive dropout (commanded ERPM held high while
 measured ERPM collapses), and a settling window at the start of the bag.
 
+This script fits and reports. It draws nothing: pass `--dump-samples DIR` and
+run `plot_actuators.py` on the result, so the sysid tool stays one tool and the
+charts are built from the samples the fit actually scored.
+
 Usage:
     python3 fit_actuators.py <bag> [<bag> ...] [--ns /gosling1] [--wheelbase 0.256]
+    python3 fit_actuators.py <bag> --json --dump-samples out/ > out/fit.json
 """
 
 from __future__ import annotations
@@ -52,10 +57,17 @@ except ImportError:  # pragma: no cover - depends on the ROS environment
     sys.exit("rosbag2_py/rclpy/numpy not importable -- source the ROS 2 overlay first")
 
 
-# Inherited constants, used only to convert *back* to the commanded angle for
+# Configured constants, used only to convert *back* to the commanded angle for
 # reporting and for the dropout detector. Nothing fitted here depends on them.
+#
+# These must track `config/vehicle/vesc.yaml`. `CFG_STEER_GAIN` was left at the
+# inherited -1.4 after the 2026-08-07 recalibration to -1.1448, so every
+# `k_vs_configured` this script printed between those dates was scored against a
+# baseline the car had already stopped using -- it read ~1.22 where the same fit
+# against the real configured value reads ~0.99. Corrected 2026-09-07. Any k
+# quoted from an older run must be recomputed, not carried over.
 CFG_SPEED_GAIN = 3750.0
-CFG_STEER_GAIN = -1.4
+CFG_STEER_GAIN = -1.1448
 CFG_STEER_OFFSET = 0.56
 CFG_SERVO_MIN = 0.08
 CFG_SERVO_MAX = 0.92
@@ -333,6 +345,45 @@ def erpm_transport_delay(t_cmd, erpm_cmd, t_meas, erpm_meas, keep_mask,
 
 
 # --------------------------------------------------------------------------
+# sample dump (arrays only -- no plotting lives in this file)
+# --------------------------------------------------------------------------
+
+def dump_samples(out_dir: str, bag_name: str, steer_best: dict, primary: str,
+                 t_s, psi_s, v_s, servo_s, keep,
+                 t_core, erpm_meas, speed_samples: dict) -> None:
+    """Write the samples the fit actually scored, for a plotting script to draw.
+
+    This exists so `plot_actuators.py` does not have to re-read the bag and
+    re-derive the lag, the exclusions and the reference choice -- duplicating
+    that logic is how a chart ends up disagreeing with the numbers it is meant
+    to illustrate. Only arrays and the scalars needed to reproduce the fitted
+    curve are written; the interpretation stays here, in the JSON.
+
+    `servo_s` is the *lagged* servo command sampled at the yaw-rate times, i.e.
+    the regressor the fit used, not the raw topic. `keep` is the exclusion mask
+    (settling window, VESC dropouts, servo saturation), carried rather than
+    applied so a plot can show what was excluded instead of silently dropping it.
+    """
+    d = Path(out_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    arrays = {
+        "t_s": t_s, "psi_s": psi_s, "v_s": v_s, "servo_s": servo_s,
+        "keep": keep,
+        "t_core": t_core, "erpm_meas": erpm_meas,
+        "fit_a": steer_best["a"], "fit_s0": steer_best["s0"],
+        "fit_delay_s": steer_best["delay_s"], "fit_tau_s": steer_best["tau_s"],
+        "primary_speed_ref": primary,
+        "bag": bag_name,
+    }
+    for name, (v_on_core, mask) in speed_samples.items():
+        arrays[f"speed_{name}_v"] = v_on_core
+        arrays[f"speed_{name}_mask"] = mask
+    out = d / f"{bag_name}.samples.npz"
+    np.savez_compressed(out, **arrays)
+    print(f"wrote {out}", file=sys.stderr)
+
+
+# --------------------------------------------------------------------------
 # main analysis
 # --------------------------------------------------------------------------
 
@@ -456,6 +507,7 @@ def analyse(bag: str, ns: str, args) -> dict:
     # odometry covers only part of the recording and its speed channel fits
     # ERPM at R2 0.01-0.76 against rf2o's 0.96, so rf2o wins on the data.
     speed_fits = {}
+    speed_samples = {}
     for name, (t_r, v_r) in refs.items():
         sel = keep_no_sat(t_core)
         vv = np.interp(t_core, t_r, v_r)
@@ -471,6 +523,7 @@ def analyse(bag: str, ns: str, args) -> dict:
         pred = A @ theta
         resid = erpm_meas[m] - pred
         ss = np.sum((erpm_meas[m] - erpm_meas[m].mean()) ** 2)
+        speed_samples[name] = (vv, m)
         speed_fits[name] = {
             "speed_to_erpm_gain": float(theta[0]),
             "speed_to_erpm_offset": float(theta[1]),
@@ -566,6 +619,11 @@ def analyse(bag: str, ns: str, args) -> dict:
     # --- transport delay --------------------------------------------------
     transport = erpm_transport_delay(t_ecmd, erpm_cmd, t_core, erpm_meas, keep_no_sat)
 
+    if getattr(args, "dump_samples", None):
+        dump_samples(args.dump_samples, Path(bag).name, steer_best, primary,
+                     t_s, psi_s, v_s, servo_s, keep,
+                     t_core, erpm_meas, speed_samples)
+
     n_core_dropped = int(drop.sum())
     n_sat = int(sat.sum())
     return {
@@ -597,6 +655,13 @@ def analyse(bag: str, ns: str, args) -> dict:
             },
         },
         "speed": speed_fits,
+        "configured": {
+            "steering_angle_to_servo_gain": CFG_STEER_GAIN,
+            "steering_angle_to_servo_offset": CFG_STEER_OFFSET,
+            "speed_to_erpm_gain": CFG_SPEED_GAIN,
+            "servo_min": args.servo_min,
+            "servo_max": args.servo_max,
+        },
         "transport_delay": transport,
         "electrical": {
             "zero_current_frac": float(np.mean(np.abs(i_motor) < 1e-6)),
@@ -713,6 +778,10 @@ def main() -> int:
     ap.add_argument("--max-tau-s", type=float, default=0.20)
     ap.add_argument("--tau-step-s", type=float, default=0.02)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--dump-samples", default=None, metavar="DIR",
+                    help="write the fitted samples for each bag to "
+                         "DIR/<bag>.samples.npz, for plot_actuators.py. Arrays "
+                         "only -- this script draws nothing.")
     args = ap.parse_args()
 
     results = [analyse(b, args.ns.rstrip("/"), args) for b in args.bags]

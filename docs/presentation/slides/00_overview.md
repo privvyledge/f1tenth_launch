@@ -108,7 +108,7 @@ Plan rows for this section are quoted above each slide, verbatim from §3.
 
 ## Every node is upstream or a lab fork; this package is launch and config only
 
-**ROS 2 Humble** on JetPack 6.2 (L4T r36.4.3), CUDA 12.6, `rmw_cyclonedds_cpp`, container image `humble-devel-08302026`.
+**ROS 2 Humble** on JetPack 6.2 (L4T r36.4.3), CUDA 12.6, `rmw_cyclonedds_cpp`, container image `humble-devel-09042026`.
 
 | Repository | What it provides | Branch |
 |---|---|---|
@@ -121,7 +121,7 @@ Plan rows for this section are quoted above each slide, verbatim from §3.
 | `particle_filter` | GPU Monte-Carlo localization | `foxy-devel-robot-fixes` |
 | `autodriver_*`, `ros_multi_object_tracker` | perception — builds and runs, not in bringup | various |
 
-<!-- src: f1tenth.repos (21 entries, 10 rows shown); platform from the memory notes on gosling1, image committed 2026-08-30 -->
+<!-- src: f1tenth.repos (21 entries, 10 rows shown); platform from the memory notes on gosling1, image staged and pushed 2026-09-04 (the 08302026 tag this slide carried was never pushed on its own) -->
 <!-- The remaining repos are ros_images_to_files, autodriver_fake_obstacle_publisher and autodriver_icp_localizer. -->
 
 
