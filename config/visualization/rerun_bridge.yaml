@@ -1,0 +1,106 @@
+# Streams forwarded to Rerun by rerun_ros2_bridge (launch/visualization/rerun_bridge.launch.py).
+#
+# Topic names are relative so the node follows the robot namespace. Relative asset
+# paths resolve against this package's share directory.
+#
+# Never add camera/depth/color/points here: consuming the camera pointcloud together
+# with the image streams starves the IR pair and Isaac VSLAM (measured: 30 -> 12.6 Hz).
+# The depth image plus its camera_info gives the viewer the same cloud at a fraction
+# of the cost.
+
+app_id: f1tenth_live
+target_frame: map
+tf_axes_length: 0.1
+
+# Opening camera: looking straight down on the map. The view stays freely
+# orbitable, pannable and zoomable.
+eye:
+  position: [0.0, 0.0, 18.0]
+  look_target: [0.0, 0.0, 0.0]
+  eye_up: [0.0, 1.0, 0.0]
+
+sinks:
+  save_path: ''
+  connect_url: ''
+  serve: false
+
+static:
+  assets:
+    - kind: pcd
+      entity: world/map_cloud
+      path: data/maps/20260805/cloud_voxel_0p05.pcd
+      frame: map
+      radius: 0.015
+    # Placeholder body until a real vehicle model exists. Dimensions are
+    # approximate, not measured; base_link is the rear axle.
+    - kind: box
+      entity: world/vehicle_body
+      frame: base_link
+      center: [0.13, 0.0, 0.05]
+      size: [0.50, 0.28, 0.12]
+      color: [220, 225, 228, 160]
+
+streams:
+  # --- transforms and robot model --------------------------------------------
+  - {topic: tf, type: tf2_msgs/msg/TFMessage, kind: tf, entity: tf}
+  - {topic: tf_static, type: tf2_msgs/msg/TFMessage, kind: tf, entity: tf, static: true, latched: true}
+  - {topic: robot_description, type: std_msgs/msg/String, kind: urdf, entity: urdf, latched: true}
+
+  # --- map, scan, navigation ---------------------------------------------------
+  - {topic: map, type: nav_msgs/msg/OccupancyGrid, kind: grid, entity: world/map, latched: true}
+  - {topic: lidar/scan_filtered, type: sensor_msgs/msg/LaserScan, kind: scan,
+     entity: world/scan, max_rate: 10, color: [255, 93, 93]}
+  - {topic: particle_cloud, type: nav2_msgs/msg/ParticleCloud, kind: particles,
+     entity: world/amcl/particles, max_rate: 5, color: [255, 200, 87]}
+  - {topic: plan, type: nav_msgs/msg/Path, kind: path, entity: world/nav2/plan,
+     max_rate: 5, color: [224, 123, 255]}
+  - {topic: goal_pose, type: geometry_msgs/msg/PoseStamped, kind: pose,
+     entity: world/nav2/goal, arrow_length: 0.4, color: [224, 123, 255]}
+
+  # --- fused estimates (shown) -------------------------------------------------
+  - {topic: odometry/local, type: nav_msgs/msg/Odometry, kind: pose,
+     entity: world/poses/ekf_local, max_rate: 10, trail_seconds: 60, color: [78, 163, 255]}
+  - {topic: odometry/global, type: nav_msgs/msg/Odometry, kind: pose,
+     entity: world/poses/ekf_global, max_rate: 10, trail_seconds: 60, color: [95, 211, 141]}
+
+  # --- individual sources (logged, hidden; toggle on to compare) ---------------
+  - {topic: amcl_pose, type: geometry_msgs/msg/PoseWithCovarianceStamped, kind: pose,
+     entity: world/poses/amcl, trail_seconds: 60, color: [255, 200, 87], hidden: true}
+  - {topic: visual_slam/tracking/odometry, type: nav_msgs/msg/Odometry, kind: pose,
+     entity: world/poses/vslam_tracking, max_rate: 10, trail_seconds: 60, color: [148, 103, 189], hidden: true}
+  - {topic: visual_slam/vis/slam_odometry, type: nav_msgs/msg/Odometry, kind: pose,
+     entity: world/poses/vslam_slam, max_rate: 10, trail_seconds: 60, color: [197, 176, 213], hidden: true}
+  - {topic: odom/rf2o, type: nav_msgs/msg/Odometry, kind: pose,
+     entity: world/poses/rf2o, max_rate: 10, trail_seconds: 60, color: [255, 127, 14], hidden: true}
+  - {topic: vehicle/vesc_odom, type: nav_msgs/msg/Odometry, kind: pose,
+     entity: world/poses/wheel_odom, max_rate: 10, trail_seconds: 60, color: [140, 86, 75], hidden: true}
+  # Unverified: the particle_filter package's default output topic; not set in this repo.
+  - {topic: pf/pose/odom, type: nav_msgs/msg/Odometry, kind: pose,
+     entity: world/poses/particle_filter, max_rate: 10, trail_seconds: 60, color: [23, 190, 207], hidden: true}
+
+  # --- camera ------------------------------------------------------------------
+  - {topic: camera/color/image_raw, type: sensor_msgs/msg/Image, kind: image, label: Colour,
+     entity: camera/color, camera_info: camera/color/camera_info,
+     max_rate: 10, downscale: 2, jpeg_quality: 75, republish: true}
+  - {topic: camera/infra1/image_rect_raw, type: sensor_msgs/msg/Image, kind: image, label: IR left,
+     entity: camera/infra1, camera_info: camera/infra1/camera_info,
+     max_rate: 5, downscale: 2, jpeg_quality: 75, republish: true}
+  - {topic: camera/infra2/image_rect_raw, type: sensor_msgs/msg/Image, kind: image, label: IR right,
+     entity: camera/infra2, camera_info: camera/infra2/camera_info,
+     max_rate: 5, downscale: 2, jpeg_quality: 75, republish: true}
+  - {topic: camera/aligned_depth_to_color/image_raw, type: sensor_msgs/msg/Image, kind: depth,
+     label: Depth, entity: camera/depth, camera_info: camera/aligned_depth_to_color/camera_info,
+     max_rate: 5, downscale: 4}
+
+  # --- signals -----------------------------------------------------------------
+  - {topic: vehicle/ackermann_cmd, type: ackermann_msgs/msg/AckermannDriveStamped, kind: scalar,
+     entity: plots/speed/commanded, field: drive.speed, max_rate: 20}
+  - {topic: odometry/local, type: nav_msgs/msg/Odometry, kind: scalar,
+     entity: plots/speed/measured, field: twist.twist.linear.x, max_rate: 20}
+  - {topic: vehicle/ackermann_cmd, type: ackermann_msgs/msg/AckermannDriveStamped, kind: scalar,
+     entity: plots/steering/commanded, field: drive.steering_angle, max_rate: 20}
+  - {topic: vehicle/sensors/core, type: vesc_msgs/msg/VescStateStamped, kind: scalar,
+     entity: plots/battery/drive_pack_voltage, field: state.voltage_input, max_rate: 2}
+
+  # --- log ---------------------------------------------------------------------
+  - {topic: /rosout, type: rcl_interfaces/msg/Log, kind: log, entity: logs/rosout, min_level: 30}
