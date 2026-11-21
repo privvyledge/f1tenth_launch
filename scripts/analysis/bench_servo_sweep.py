@@ -34,6 +34,7 @@ import threading
 
 import rclpy
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import Float64
 
 
@@ -75,7 +76,11 @@ def main():
 
     topic = args.topic or f'{args.ns.rstrip("/")}/vehicle/commands/servo/position'
 
-    rclpy.init()
+    # rclpy's default SIGINT handler shuts the context down before `finally`
+    # runs, so the centre value below would never be published on Ctrl-C and
+    # the servo would hold its last angle. With no rclpy handler, Ctrl-C is a
+    # plain KeyboardInterrupt and the spinner keeps publishing until shutdown.
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = ServoSweeper(topic, args.start, args.rate)
     spinner = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     spinner.start()
