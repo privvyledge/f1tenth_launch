@@ -19,5 +19,11 @@
     angle_min: -180.0
     range_max: 10.0   # X4 spec max; was 12.0 (out-of-spec returns caused phantom obstacles)
     range_min: 0.12   # X4 blind spot limit; was 0.1 (0.10–0.12m produced ghost returns at origin)
-    frequency: 12.0   # request 12 Hz; observed ~8 Hz on Jetson Orin Nano due to USB/CPU overhead
+    # Not a speed command: the X4's motor speed cannot be set from software, and the
+    # unit turns at 8.4-8.8 Hz. With fixed_resolution the SDK sizes every revolution
+    # as sample_rate*1000/frequency points and TRUNCATES the rest. At 12.0 that was 416
+    # points against ~571-593 real ones, deleting the same ~100 deg sector (left-front)
+    # from every scan. 8.0 gives 625 >= the measured maximum, so the SDK pads instead.
+    # Keep this at or below the slowest observed scan rate.
+    frequency: 8.0
     invalid_range_is_inf: true  # out-of-range returns → inf (not 0.0); fixes particle_filter and slam_toolbox occupancy grid
