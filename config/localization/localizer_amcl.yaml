@@ -59,11 +59,13 @@
     # waypoint 0 (-92.08 deg) scores 62-64 % — it does not fit the map, so
     # nothing should seed itself from it.
     #
-    # NOT changed, deliberately: x/y. The same fits consistently prefer
-    # y = -0.515 (identical in all four) and x = 0.385-0.415, i.e. ~6 cm off the
-    # values below. Position sits in a much shallower basin than yaw at this
-    # grid resolution, 6 cm is well inside AMCL's convergence, and the offline
-    # replay seeds share these numbers. Measure it properly before moving it.
+    # x/y measured 2026-11-23, was (0.445, -0.575), which was RTABMap's first
+    # optimized node rather than a measurement. With full 360-deg scans, eight
+    # scan-vs-grid fits on the parking-spot floor sticker (4 headings x 2
+    # placements) agree on y = -0.537, with x 0.407-0.437. A rigid survey->map
+    # registration fitted independently from cam1 ground truth over driven runs
+    # puts the same sticker at y = -0.543. The offline replay scripts keep their
+    # own bag-specific seeds and are not affected by this value.
     #
     # A car parked at the origin that reports a large non-zero map pose is
     # therefore *correct* — it is not drift.
@@ -75,8 +77,8 @@
     # displaced and rotated in the map, with a filter that looks perfectly healthy
     # — and re-seeding it by hand via /initialpose appears to do nothing at all.
     initial_pose:
-      x: 0.445
-      y: -0.575
+      x: 0.437
+      y: -0.537
       z: 0.0
       yaw: -1.4748  # radians = -84.5 deg; measured 2026-08-11, was -1.3928 (-79.8)
     # Motion model. odom->base_link comes from the 30 Hz EKF fusing VESC + rf2o +
