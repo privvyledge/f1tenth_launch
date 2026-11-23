@@ -26,4 +26,7 @@
     # from every scan. 8.0 gives 625 >= the measured maximum, so the SDK pads instead.
     # Keep this at or below the slowest observed scan rate.
     frequency: 8.0
-    invalid_range_is_inf: true  # out-of-range returns → inf (not 0.0); fixes particle_filter and slam_toolbox occupancy grid
+    # Has no effect: ydlidar_ros2_driver (humble) declares and reads this parameter but
+    # never uses it, so no-returns and ranges below range_min are always published as 0.0.
+    # Consumers must treat range <= range_min as invalid (nav2 AMCL already does).
+    invalid_range_is_inf: true
