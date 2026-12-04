@@ -5,8 +5,13 @@
     # Initial pose
     # set_initial_pose: true  → use values below as the starting estimate
     # set_initial_pose: false → automatically triggers global initialization, value can be overwritten by a 2D Pose Estimate from RViz / /initialpose
+    # false because the values below are the map origin, not the parking spot.
+    # localization.launch.py publishes the parking-spot seed (read from
+    # localizer_amcl.yaml) on initialpose after initialpose_seed_delay, so the
+    # seed constant lives in one file. initialpose is subscribed volatile, so it
+    # must be published after this node is up.
     # ---------------------------------------------------------------------------
-    set_initial_pose: true
+    set_initial_pose: false
     initial_pose:
       x: 0.0
       y: 0.0
@@ -27,9 +32,9 @@
 
     # ---------------------------------------------------------------------------
     # Scan preprocessing
-    # YDLIDAR X4: ~625 beams/rev; angle_step=10 → ~62 beams per MCL cycle.
-    # Was 18 (~35 beams); more beams → sharper yaw constraint.
-    # Watch MCL iters/s on Jetson; 12 (~52) is a lighter middle ground.
+    # YDLIDAR X4: 625 beams/rev with frequency 8.0 in ydlidar_X4.yaml; earlier
+    # scans were truncated to 416 beams, so values tuned on them are provisional.
+    # angle_step=10 → ~62 beams per MCL cycle. To be re-tuned on full scans.
     # ---------------------------------------------------------------------------
     angle_step: 10
     max_range: 10.0  # YDLIDAR X4 maximum range (metres)
@@ -93,10 +98,11 @@
     # ---------------------------------------------------------------------------
     # Motion model dispersion
     # These scale noise injected per MCL step based on observed wheel odometry.
+    # Best of the truncated-scan tuning runs; provisional until re-tuned.
     # ---------------------------------------------------------------------------
-    motion_dispersion_x: 0.02
-    motion_dispersion_y: 0.02
-    motion_dispersion_theta: 0.05
+    motion_dispersion_x: 0.005
+    motion_dispersion_y: 0.005
+    motion_dispersion_theta: 0.01
 
     # ---------------------------------------------------------------------------
     # Visualization
@@ -112,8 +118,14 @@
     # ---------------------------------------------------------------------------
     # Output
     # publish_odom: 1 emits an Odometry message in addition to the PoseStamped.
+    #   In map->odom TF mode it carries the map->odom correction, not the car pose.
+    # publish_pose: 1 emits pf/pose (PoseWithCovarianceStamped), the map->base_link
+    #   pose with the particle covariance. This is the topic ekf_map would take as
+    #   a pose input, never pf/pose/odom. Floors (pose_sigma_floor_xy/_yaw) stay at
+    #   the node defaults until the covariance has been checked against truth.
     # ---------------------------------------------------------------------------
     publish_odom: 1
+    publish_pose: 1
 
     # ---------------------------------------------------------------------------
     # Hybrid / global localization
@@ -134,8 +146,6 @@
     # Overridden at runtime by localization.launch.py (global_frame_id='map',
     # odom_frame_id from odom_frame arg, base_frame_id from base_frame arg).
     # tf_broadcast is overridden: true only when map_tf_publisher:='pf'.
-    # publish_map_to_odom_tf: true publishes map→odom (nav-stack standard).
-    #   Set odom_frame_id to '' to publish map→base_link directly instead.
     # ---------------------------------------------------------------------------
     global_frame_id: map
     odom_frame_id: odom
@@ -143,8 +153,6 @@
     static_laser_to_base_link: true
     transform_tolerance: 0.5
     tf_broadcast: false
-    publish_map_to_odom_tf: true
-    project_to_baselink: true
 
 map_server:
   ros__parameters:
