@@ -139,6 +139,13 @@ def parse_time(text, day):
         return local.timestamp()
 
 
+def sha256(path):
+    """Identifies the exact map file a registration was fitted against."""
+    import hashlib
+    with open(path, 'rb') as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
 def fit_rigid(src, dst):
     """dst ~= R(th) src + t (least squares); returns th, t, residuals."""
     ms, md = src.mean(0), dst.mean(0)
@@ -282,10 +289,16 @@ def main():
             print('  only two stickers: the fit has no redundancy, so the residuals measure '
                   'nothing but the placement scatter within each sticker')
         if args.registration_out:
+            img = yaml.safe_load(open(args.map))['image']
+            img = img if os.path.isabs(img) else os.path.join(os.path.dirname(args.map), img)
             with open(args.registration_out, 'w') as fh:
-                yaml.safe_dump({'theta_rad': float(th), 'tx': float(t[0]), 'ty': float(t[1]),
+                yaml.safe_dump({'theta_rad': float(th), 'theta_deg': math.degrees(th),
+                                'tx': float(t[0]), 'ty': float(t[1]),
                                 'stops': len(good), 'stickers': len(by_sticker),
+                                'sticker_ids': sorted(str(k) for k in by_sticker),
                                 'rms_m': rms, 'map': os.path.abspath(args.map),
+                                'map_sha256': sha256(args.map),
+                                'map_image': os.path.abspath(img), 'map_image_sha256': sha256(img),
                                 'bag': os.path.abspath(args.bag)}, fh, sort_keys=False)
             print(f'-> {args.registration_out}')
     elif args.stops:
