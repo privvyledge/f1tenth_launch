@@ -289,7 +289,8 @@ def main():
             print('  only two stickers: the fit has no redundancy, so the residuals measure '
                   'nothing but the placement scatter within each sticker')
         if args.registration_out:
-            img = yaml.safe_load(open(args.map))['image']
+            mapy = yaml.safe_load(open(args.map))
+            img = mapy['image']
             img = img if os.path.isabs(img) else os.path.join(os.path.dirname(args.map), img)
             with open(args.registration_out, 'w') as fh:
                 yaml.safe_dump({'theta_rad': float(th), 'theta_deg': math.degrees(th),
@@ -299,7 +300,18 @@ def main():
                                 'rms_m': rms, 'map': os.path.abspath(args.map),
                                 'map_sha256': sha256(args.map),
                                 'map_image': os.path.abspath(img), 'map_image_sha256': sha256(img),
-                                'bag': os.path.abspath(args.bag)}, fh, sort_keys=False)
+                                'map_resolution': float(mapy['resolution']),
+                                'map_origin': [float(v) for v in mapy['origin']],
+                                'bag': os.path.abspath(args.bag),
+                                'stops_csv': os.path.abspath(args.stops),
+                                'start': args.start,
+                                # what the fit can have seen: this script reads only these
+                                # two topics, so no localizer pose enters it
+                                'topics_read': [f'/{args.ns.strip("/")}/odometry/local',
+                                                f'/{args.ns.strip("/")}/{args.scan_topic.strip("/")}'],
+                                'pose_source': 'scan-to-map fits at still stops; prior dead-'
+                                               'reckoned from --start on odometry/local'},
+                               fh, sort_keys=False)
             print(f'-> {args.registration_out}')
     elif args.stops:
         print('\nfewer than two stickers with a valid fit: no registration')
