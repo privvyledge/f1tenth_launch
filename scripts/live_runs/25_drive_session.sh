@@ -99,7 +99,7 @@ cmd_launch() {
       launch_command_gate:=True \
       command_gate_require_heartbeat:=True \
       reset_realsense:="$RESET_REALSENSE" \
-      publish_realsense_pointcloud:=True \
+      publish_realsense_pointcloud:="${PUBLISH_REALSENSE_POINTCLOUD:-True}" \
       max_speed:="$max_speed" \
       max_steering:="$MAX_STEERING" \
       log_level:=warn \
