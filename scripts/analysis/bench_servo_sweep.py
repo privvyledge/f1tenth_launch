@@ -20,6 +20,10 @@ Usage:
     ros2 run ...  # no -- this is a plain script
     python3 bench_servo_sweep.py --ns /gosling1 --start 0.56 --step 0.02
 
+With ``--log FILE`` every value the servo is set to (the start value
+included) is appended to a CSV, in order: take exactly one overhead photo per
+logged step and ``bench_photo_angles.py --log FILE`` pairs them.
+
 Keys (press enter after each):
     ]  or  d     step up by --step
     [  or  a     step down by --step
@@ -29,6 +33,7 @@ Keys (press enter after each):
 """
 
 import argparse
+import os
 import sys
 import threading
 
@@ -72,6 +77,8 @@ def main():
                     help='script-side upper guard (default: 0.96)')
     ap.add_argument('--rate', type=float, default=20.0,
                     help='publish rate in Hz (default: 20)')
+    ap.add_argument('--log', default=None,
+                    help='append each value set (one photo each) to this CSV')
     args = ap.parse_args()
 
     topic = args.topic or f'{args.ns.rstrip("/")}/vehicle/commands/servo/position'
@@ -86,10 +93,29 @@ def main():
     spinner.start()
 
     value = args.start
+    log = None
+    if args.log:
+        import csv
+        import time as _time
+        new = not os.path.exists(args.log) or os.path.getsize(args.log) == 0
+        # continue the step count of an existing log (a restarted sweep)
+        step = [0 if new else sum(1 for _ in open(args.log)) - 1]
+        log_fh = open(args.log, 'a', newline='')
+        log = csv.writer(log_fh)
+        if new:
+            log.writerow(['step', 'wall_time', 'servo'])
+
+        def record(v):
+            log.writerow([step[0], f'{_time.time():.3f}', f'{v:.4f}'])
+            log_fh.flush()
+            print(f'  logged step {step[0]}: take ONE photo now')
+            step[0] += 1
     print(f'publishing on {topic} at {args.rate:g} Hz')
     print(f'guards [{args.vmin}, {args.vmax}]  step {args.step}  centre {args.start}')
     print('keys: ] / d = up, [ / a = down, <number> = jump, c = centre, q = quit')
     print(f'\nservo = {value:.4f}')
+    if log:
+        record(value)
 
     try:
         for line in sys.stdin:
@@ -119,6 +145,8 @@ def main():
             value = target
             node.set(value)
             print(f'servo = {value:.4f}')
+            if log:
+                record(value)
     except KeyboardInterrupt:
         pass
     finally:
