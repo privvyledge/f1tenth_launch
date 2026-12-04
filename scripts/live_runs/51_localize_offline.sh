@@ -2,12 +2,17 @@
 # 51_localize_offline.sh — localize a recorded bag against an existing map.
 # No robot required; this is a bag replay plus a localizer.
 #
-#   ./51_localize_offline.sh --bag <path> [--map <map.yaml>] [--publisher amcl|ekf]
+#   ./51_localize_offline.sh --bag <path> [--map <map.yaml>] [--publisher amcl|ekf|pf]
 #
 #   --bag <path>       bag to localize (required)
 #   --map <yaml>       occupancy grid to localize against
 #                      (default: $MAP_ROOT/rtabmap_2d_final.yaml)
-#   --publisher        who broadcasts map->odom: amcl (default) or ekf
+#   --publisher        who broadcasts map->odom: amcl (default), ekf, or pf
+#                      (the particle_filter package, run INSTEAD of AMCL)
+#   --pf-config <yaml> particle_filter params (default: localizer_pf.yaml)
+#   --pf-seed <n>      particle_filter RNG seed, for repeat runs (default: the
+#                      config's, -1 = random). Written into a copy of the config
+#                      next to the output bag; the original is not touched.
 #   --map-frequency    ekf_map update/publish rate, Hz (default 30.0; only
 #                      meaningful with --publisher ekf). localization.launch.py
 #                      defaults this to 10.0, which is BELOW the 30 Hz
@@ -21,6 +26,12 @@
 #   --no-vslam         with --publisher ekf, do NOT replay them, leaving ekf_map
 #                      on amcl_pose + vesc_odom only. Isolates whether VSLAM's
 #                      differential odom2 is what makes the fused map->odom jump.
+#
+# The output bag also carries every initialpose message (the filters re-seed on
+# each one, so convergence is timed from the last) and the localizer's pose
+# topic. With --publisher amcl or pf, the localizer process's CPU and RSS are
+# sampled once a second into <output>_cpu.csv; run on the Orin for numbers that
+# mean anything. Score with ../analysis/score_localizer.py.
 #
 # WHY THIS EXISTS
 # ---------------
@@ -88,6 +99,8 @@ KEEP_VSLAM=0
 NO_VSLAM=0
 LAUNCH_ONLY=0
 AMCL_PARAMS_OVERRIDE=""
+PF_CONFIG=""
+PF_SEED=""
 
 while (( $# )); do
   case "$1" in
@@ -101,6 +114,8 @@ while (( $# )); do
     --init-y)     INIT_Y="$2"; shift ;;
     --init-yaw)   INIT_YAW="$2"; shift ;;
     --params)     AMCL_PARAMS_OVERRIDE="$2"; shift ;;
+    --pf-config)  PF_CONFIG="$2"; shift ;;
+    --pf-seed)    PF_SEED="$2"; shift ;;
     --keep-vslam) KEEP_VSLAM=1 ;;
     --no-vslam)   NO_VSLAM=1 ;;
     --launch-only) LAUNCH_ONLY=1 ;;
@@ -116,9 +131,10 @@ done
 [[ -f "$MAP" ]] || die "map not found: $MAP"
 
 case "$PUBLISHER" in
-  amcl|ekf) ;;
-  *) die "--publisher must be amcl or ekf (got '$PUBLISHER')" ;;
+  amcl|ekf|pf) ;;
+  *) die "--publisher must be amcl, ekf or pf (got '$PUBLISHER')" ;;
 esac
+[[ -n "$PF_SEED$PF_CONFIG" && "$PUBLISHER" != pf ]] && die "--pf-seed/--pf-config need --publisher pf"
 
 BAGNAME="$(basename "${BAG%/}")"
 [[ -z "$OUT" ]] && OUT="loc_${BAGNAME}"
@@ -133,6 +149,17 @@ else
     AMCL_PARAMS="$(ros2 pkg prefix f1tenth_launch 2>/dev/null)/share/f1tenth_launch/config/localization/localizer_amcl.yaml"
 fi
 
+PF_PARAMS=""
+if [[ "$PUBLISHER" == pf ]]; then
+  if [[ -z "$PF_CONFIG" ]]; then
+    PF_CONFIG="${F1TENTH_WS}/src/f1tenth_launch/config/localization/localizer_pf.yaml"
+    [[ -f "$PF_CONFIG" ]] || \
+      PF_CONFIG="$(ros2 pkg prefix f1tenth_launch 2>/dev/null)/share/f1tenth_launch/config/localization/localizer_pf.yaml"
+  fi
+  [[ -f "$PF_CONFIG" ]] || die "particle_filter params not found: $PF_CONFIG"
+  PF_PARAMS="$PF_CONFIG"
+fi
+
 print_env
 ensure_dirs
 
@@ -145,10 +172,32 @@ printf '  %-16s %s\n' \
   "rate"       "$RATE" \
   "seed x,y"   "$INIT_X, $INIT_Y" \
   "seed yaw"   "$INIT_YAW rad" \
-  "amcl params" "$AMCL_PARAMS" \
+  "amcl params" "$([[ "$PUBLISHER" == pf ]] && echo 'n/a (pf)' || echo "$AMCL_PARAMS")" \
+  "pf params"  "${PF_PARAMS:-n/a}${PF_SEED:+ (seed $PF_SEED)}" \
   "output"     "$OUT_DIR"
 
 [[ -e "$OUT_DIR" ]] && die "output bag already exists: $OUT_DIR"
+
+if [[ -n "$PF_SEED" ]]; then
+  # A copy with the seed replaced wherever the config declares one (not in its
+  # map_server block), kept beside the bag so the run's parameters stay with it.
+  SEEDED="${OUT_DIR}_pf_params.yaml"
+  python3 - "$PF_CONFIG" "$SEEDED" "$PF_SEED" <<'PY' || die "could not write $SEEDED"
+import sys, yaml
+src, dst, seed = sys.argv[1], sys.argv[2], int(sys.argv[3])
+doc = yaml.safe_load(open(src))
+n = 0
+for block in doc.values():
+    params = block.get('ros__parameters') if isinstance(block, dict) else None
+    if isinstance(params, dict) and 'seed' in params:
+        params['seed'] = seed
+        n += 1
+if not n:
+    sys.exit(f'{src}: no ros__parameters block declares seed')
+yaml.safe_dump(doc, open(dst, 'w'), sort_keys=False)
+PY
+  PF_PARAMS="$SEEDED"
+fi
 
 # Replay only what a localizer consumes. The full bag is ~25 GB of camera data
 # that nothing here subscribes to; replaying it makes the run disk-bound for no
@@ -176,13 +225,39 @@ RECORD_TOPICS=(
   "$(ns_topic tf_static)"
   "$(ns_topic amcl_pose)"
   "$(ns_topic odometry/local)"
+  "$(ns_topic initialpose)"
 )
 [[ "$PUBLISHER" == ekf ]] && RECORD_TOPICS+=("$(ns_topic odometry/global)")
+[[ "$PUBLISHER" == pf ]] && RECORD_TOPICS+=("$(ns_topic pf/pose)")
 
-LAUNCH_PID=; PLAY_PID=; REC_PID=
+# Once a second: CPU (from utime+stime deltas, % of one core) and RSS of one
+# node's process: a direct child of the launch process, found by its __node
+# remap. Runs until that process exits.
+sample_cpu() {
+  local node="$1" out="$2" parent="$3" pid="" i hz prev now rss
+  for ((i = 0; i < 60; i++)); do
+    pid="$(pgrep -P "$parent" -f -- "__node:=${node}( |\$)" | head -1)"
+    [[ -n "$pid" ]] && break
+    sleep 1
+  done
+  [[ -n "$pid" ]] || { warn "no ${node} process found; no CPU samples"; return; }
+  hz="$(getconf CLK_TCK)"
+  echo "t,cpu_pct,rss_mb" > "$out"
+  prev="$(awk '{print $14 + $15}' "/proc/$pid/stat" 2>/dev/null)" || return
+  while sleep 1; do
+    now="$(awk '{print $14 + $15}' "/proc/$pid/stat" 2>/dev/null)" || break
+    rss="$(awk '/^VmRSS/ {print $2}' "/proc/$pid/status" 2>/dev/null)" || break
+    [[ -n "$now" && -n "$rss" ]] || break
+    echo "$(date +%s.%N),$(( (now - prev) * 100 / hz )),$(( rss / 1024 ))" >> "$out"
+    prev="$now"
+  done
+}
+
+LAUNCH_PID=; PLAY_PID=; REC_PID=; CPU_PID=
 
 cleanup() {
   local p
+  [[ -n "$CPU_PID" ]] && kill "$CPU_PID" 2>/dev/null
   for p in "$REC_PID" "$PLAY_PID"; do
     [[ -n "$p" ]] && kill -INT "$p" 2>/dev/null
   done
@@ -197,7 +272,8 @@ cleanup() {
   # Orphan reaping, same lesson as 40_build_map_offline.sh: nodes survive a hard
   # kill of the launch parent and contaminate the next pass.
   for p in nav2_amcl/amcl nav2_map_server/map_server \
-           nav2_lifecycle_manager/lifecycle_manager robot_localization/ekf_node; do
+           nav2_lifecycle_manager/lifecycle_manager robot_localization/ekf_node \
+           particle_filter/particle_filter; do
     pkill -9 -f "$p" 2>/dev/null
   done
   sleep 2
@@ -222,13 +298,14 @@ ros2 launch f1tenth_launch localization.launch.py \
     params_file:="$AMCL_PARAMS" \
     map_file:="$MAP" \
     launch_map_server:=True \
-    launch_amcl:=True \
+    launch_amcl:="$([[ "$PUBLISHER" == pf ]] && echo False || echo True)" \
     launch_sensor_fusion:="$([[ "$PUBLISHER" == ekf ]] && echo True || echo False)" \
     launch_ekf_odom:=False \
     launch_ekf_map:="$([[ "$PUBLISHER" == ekf ]] && echo True || echo False)" \
     launch_slam_toolbox_localizer:=False \
     launch_rtabmap_localizer:=False \
-    launch_particle_filter:=False \
+    launch_particle_filter:="$([[ "$PUBLISHER" == pf ]] && echo True || echo False)" \
+    ${PF_PARAMS:+particle_filter_config:="$PF_PARAMS"} \
     launch_pointcloud_odometry:=False \
     launch_rgbd_odometry:=False \
     launch_stereo_odometry:=False \
@@ -257,6 +334,10 @@ banner "recording localizer output -> $OUT_DIR"
 ros2 bag record -o "$OUT_DIR" -s "$BAG_STORAGE" --use-sim-time "${RECORD_TOPICS[@]}" &
 REC_PID=$!
 sleep 3
+case "$PUBLISHER" in
+  amcl) sample_cpu amcl "${OUT_DIR}_cpu.csv" "$LAUNCH_PID" & CPU_PID=$! ;;
+  pf)   sample_cpu particle_filter "${OUT_DIR}_cpu.csv" "$LAUNCH_PID" & CPU_PID=$! ;;
+esac
 
 # --------------------------------------------------------------- replay ----
 banner "playing ${#PLAY_TOPICS[@]} topics at ${RATE}x"
@@ -267,7 +348,7 @@ PLAY_PID=$!
 # which AMCL under use_sim_time rejects as a future extrapolation, silently
 # leaving it on the (0,0,0) YAML default. seed_initialpose.py runs as a real
 # sim-time node, waits for the replayed odom->base_link, and stamps with 0.
-banner "seeding AMCL at ($INIT_X, $INIT_Y, $INIT_YAW rad)"
+banner "seeding $([[ "$PUBLISHER" == pf ]] && echo particle_filter || echo AMCL) at ($INIT_X, $INIT_Y, $INIT_YAW rad)"
 # Hard failure on purpose. An unseeded AMCL does not error — it localizes from
 # (0,0,0) and produces a complete, plausible, wrong bag.
 python3 ./seed_initialpose.py --ns "$NS" \
@@ -293,6 +374,9 @@ banner "next"
 cat <<EOF
   Score it (the control bag is the one that matters first):
       python3 ../analysis/check_map_frame.py "$OUT_DIR" --map "$MAP"
+  or, against a map-frame truth CSV (AMCL vs particle_filter):
+      python3 ../analysis/score_localizer.py "$OUT_DIR" --truth truth.csv \\
+          --pose-topic $([[ "$PUBLISHER" == pf ]] && echo pf/pose || echo amcl_pose)
 
   Then build the derived bag for the LUCIO consumer:
       python3 ../analysis/make_map_frame_bag.py --source "$BAG" \\
