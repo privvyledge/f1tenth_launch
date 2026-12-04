@@ -226,6 +226,7 @@ RECORD_TOPICS=(
   "$(ns_topic amcl_pose)"
   "$(ns_topic odometry/local)"
   "$(ns_topic initialpose)"
+  "$(ns_topic lidar/scan_filtered)"
 )
 [[ "$PUBLISHER" == ekf ]] && RECORD_TOPICS+=("$(ns_topic odometry/global)")
 [[ "$PUBLISHER" == pf ]] && RECORD_TOPICS+=("$(ns_topic pf/pose)")
