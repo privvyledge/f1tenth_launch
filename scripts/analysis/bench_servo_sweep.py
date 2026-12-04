@@ -38,6 +38,7 @@ import sys
 import threading
 
 import rclpy
+import rclpy.executors
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import Float64
@@ -89,7 +90,13 @@ def main():
     # plain KeyboardInterrupt and the spinner keeps publishing until shutdown.
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = ServoSweeper(topic, args.start, args.rate)
-    spinner = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+    # An explicit executor, so it can be stopped and its thread joined before
+    # the node is destroyed: destroying a node that rclpy.spin is still
+    # waiting on aborts the process ("terminate called without an active
+    # exception") on some exits.
+    executor = rclpy.executors.SingleThreadedExecutor()
+    executor.add_node(node)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
     spinner.start()
 
     value = args.start
@@ -124,10 +131,12 @@ def main():
                 continue
             if cmd in ('q', 'quit'):
                 break
+            # rounded, so repeated steps do not drift past a guard: 0.56 + 20 x 0.02
+            # is 0.96000000000000005 in floating point, which the guard refuses.
             elif cmd in (']', 'd'):
-                target = value + args.step
+                target = round(value + args.step, 4)
             elif cmd in ('[', 'a'):
-                target = value - args.step
+                target = round(value - args.step, 4)
             elif cmd == 'c':
                 target = args.start
             else:
@@ -155,6 +164,8 @@ def main():
         # let the timer publish the centre value a few times before teardown
         import time
         time.sleep(0.5)
+        executor.shutdown()
+        spinner.join(timeout=2.0)
         node.destroy_node()
         rclpy.shutdown()
 

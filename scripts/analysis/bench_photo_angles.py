@@ -65,19 +65,37 @@ def list_photos(photo_dir):
             sys.exit(f'{len(heic)} .HEIC photos and no JPEGs: set the phone camera to '
                      '"Most Compatible" (JPEG) or convert them first')
         sys.exit(f'no photos in {photo_dir}')
-    return sorted(names, key=lambda n: (exif_time(os.path.join(photo_dir, n)) or '', n))
+    keys = {n: exif_time(os.path.join(photo_dir, n)) for n in names}
+    order = sorted(names, key=lambda n: (keys[n] or ('', ''), n))
+    # Capture order decides the pairing with the log, so say when it rests on
+    # file names: phone counters wrap (IMG_9999 -> IMG_0001), and a tie inside
+    # one EXIF second falls back to the name.
+    no_time = [n for n in names if keys[n] is None]
+    if no_time:
+        print(f'WARNING: {len(no_time)} photos carry no EXIF time and are ordered by file '
+              f'name: {", ".join(sorted(no_time)[:5])}', file=sys.stderr)
+    ties = [(a, b) for a, b in zip(order, order[1:]) if keys[a] and keys[a] == keys[b]]
+    if ties:
+        print(f'WARNING: {len(ties)} photo pairs share an EXIF time and are ordered by file '
+              f'name, e.g. {ties[0][0]} / {ties[0][1]}; check the order printed below',
+              file=sys.stderr)
+    return order
 
 
 def exif_time(path):
-    """EXIF DateTimeOriginal as a sortable string, or None."""
+    """(DateTimeOriginal, sub-second digits) as sortable strings, or None."""
     try:
         from PIL import Image
         with Image.open(path) as im:
             exif = im.getexif()
-            # 0x9003 DateTimeOriginal lives in the Exif sub-IFD; 0x0132 DateTime
-            # in IFD0 is the fallback.
+            # 0x9003 DateTimeOriginal and 0x9291 SubSecTimeOriginal live in the
+            # Exif sub-IFD; 0x0132 DateTime and 0x9290 SubSecTime are fallbacks.
             sub = exif.get_ifd(0x8769) if hasattr(exif, 'get_ifd') else {}
-            return sub.get(0x9003) or exif.get(0x0132)
+            t = sub.get(0x9003) or exif.get(0x0132)
+            if not t:
+                return None
+            frac = str(sub.get(0x9291) or sub.get(0x9290) or '').strip()
+            return t, frac.ljust(6, '0')
     except Exception:
         return None
 

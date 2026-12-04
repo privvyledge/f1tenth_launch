@@ -17,7 +17,10 @@ Per window it reports:
   right at any speed; ``meas/tach`` below 1 is the low-speed under-read.
 * ``v_*``        ground speed from each odometry source present (path length / time)
 * ``cnt/m``      tachometer counts per metre against VSLAM, and the
-  ``speed_to_erpm_gain`` that implies (= cnt/m x 60 / counts-per-rev)
+  ``speed_to_erpm_gain`` that implies (= cnt/m x 60 / counts-per-rev). The
+  metres are VSLAM's net displacement over the window, not its summed path:
+  per-sample jitter lengthens a summed path, most at low speed, where it
+  biased the gain several percent low. On a straight pass the two agree.
 * ``yaw``        mean yaw rate from the VESC gyro (sign-corrected for its
   upside-down mount, stationary bias removed) and from VSLAM
 * ``s0``         the servo value at which this car would have driven straight:
@@ -73,9 +76,21 @@ def path_speed(t, xy, a, b):
     return float(np.sum(np.hypot(*np.diff(p, axis=0).T)) / (tt[-1] - tt[0]))
 
 
-def path_len(t, xy, a, b):
+def net_len(t, xy, a, b):
     tt, p = sel(t, xy, a, b)
-    return float(np.sum(np.hypot(*np.diff(p, axis=0).T))) if len(tt) >= 2 else None
+    return float(np.hypot(*(p[-1] - p[0]))) if len(tt) >= 2 else None
+
+
+def read_tape(path):
+    """label,pass,metres rows -> {(label, pass): metres}; a header row is optional."""
+    out = {}
+    with open(path) as fh:
+        for row in csv.reader(fh):
+            row = [c.strip() for c in row]
+            if len(row) < 3 or not row[0] or row[0].startswith('#') or row[0] == 'label':
+                continue
+            out[(row[0], row[1])] = float(row[2])
+    return out
 
 
 def heading_rate(t, yaw, a, b):
@@ -195,10 +210,14 @@ def main():
         wins = [w for w in wins if w[0] >= t_c[0] and w[1] <= t_c[-1]]
         if not wins:
             sys.exit('no completed pass from the log falls inside this bag')
-    tape = {}
-    if args.tape:
-        with open(args.tape) as fh:
-            tape = {(r['label'], r['pass']): float(r['metres']) for r in csv.DictReader(fh)}
+    tape = read_tape(args.tape) if args.tape else {}
+    if tape:
+        keys = [(m['label'], m['pass']) for _, _, m in wins if m]
+        dup = sorted({k for k in keys if keys.count(k) > 1})
+        if dup:
+            # a restarted straight_pass.py numbers its passes from 1 again
+            print(f'WARNING: completed passes repeat a label/pass pair {dup}; a tape reading '
+                  'cannot tell them apart. Use a new --label after a restart.')
 
     bias = 0.0
     if 'imu' in d:
@@ -232,7 +251,7 @@ def main():
         for k in odo:
             r['v_' + k] = path_speed(d[k][:, 0], d[k][:, 1:3], a, b)
         v_ref = r.get('v_vslam') or r.get('v_rf2o') or (r['erpm_tach'] or 0) / CFG_GAIN_SPEED
-        dl = path_len(d['vslam'][:, 0], d['vslam'][:, 1:3], a, b) if 'vslam' in d else None
+        dl = net_len(d['vslam'][:, 0], d['vslam'][:, 1:3], a, b) if 'vslam' in d else None
         dcnt = float(sel(t_c, disp, a, b)[1][-1] - sel(t_c, disp, a, b)[1][0])
         r['cnt_m'] = dcnt / dl if dl else None
         r['gain'] = r['cnt_m'] * 60.0 / args.cpr if r['cnt_m'] else None
