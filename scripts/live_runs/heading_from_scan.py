@@ -102,8 +102,24 @@ def read_pgm(path: str) -> np.ndarray:
     return img.reshape(height, width).astype(np.float64) / float(maxval)
 
 
+def file_sha256(path: str) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 class OccupancyMap:
-    """ROS map_server occupancy grid, with a likelihood field for scoring."""
+    """ROS map_server occupancy grid, with a likelihood field for scoring.
+
+    Pixel-to-map convention (the map file's own): ``origin`` is the outer corner
+    of the bottom-left cell, a cell's coordinate is its centre, image row 0 is
+    the top. ``origin``'s yaw must be 0: the matcher does not rotate the grid, so
+    a non-zero yaw is refused at load rather than silently ignored.
+    """
 
     def __init__(self, yaml_path: str, sigma_hit: float):
         import yaml
@@ -118,6 +134,9 @@ class OccupancyMap:
         norm = read_pgm(img_path)  # 0.0 (black) .. 1.0 (white)
         self.resolution = float(meta["resolution"])
         self.origin = [float(v) for v in meta["origin"]]
+        if len(self.origin) > 2 and self.origin[2] != 0.0:
+            raise SystemExit(f"{yaml_path}: origin yaw {self.origin[2]!r} != 0; this matcher "
+                             "does not rotate the grid, so it refuses the map")
         occupied_thresh = float(meta.get("occupied_thresh", 0.65))
         negate = int(meta.get("negate", 0))
 
@@ -133,6 +152,56 @@ class OccupancyMap:
             )
 
         self.likelihood, self.exact = self._build_likelihood(sigma_hit)
+        self.load_record = {
+            "yaml": os.path.abspath(yaml_path),
+            "yaml_sha256": file_sha256(yaml_path),
+            "image": os.path.abspath(img_path),
+            "image_sha256": file_sha256(img_path),
+            "resolution": self.resolution,
+            "origin": list(self.origin),
+            "width": self.width,
+            "height": self.height,
+            "occupied_thresh": occupied_thresh,
+            "negate": negate,
+            "occupied_rule": "p_occ > occupied_thresh, p_occ = (1 - pixel/maxval), or pixel/maxval if negate",
+            "row_direction": "image row 0 is the top (max y); row = height-1-floor((y-origin_y)/resolution)",
+            "cell_point": "cell centre; origin is the outer corner of the bottom-left cell; "
+                          "col = floor((x-origin_x)/resolution)",
+            "origin_yaw": "must be 0, refused at load otherwise",
+            "occupied_cells": int(self.occupied.sum()),
+            "likelihood": "exact (scipy EDT)" if self.exact else "coarse (no scipy)",
+            "sigma_hit": sigma_hit,
+            "mask_sha256": self.mask_sha256(),
+        }
+
+    def mask_sha256(self) -> str:
+        """sha256 of the occupied-cell mask with the fields that place it in `map`.
+
+        Bytes hashed: the ASCII line ``occupied-mask v1 W H resolution origin_x
+        origin_y origin_yaw`` (floats as Python repr) plus a newline, then the mask
+        as uint8 (1 occupied, 0 not), row-major, image row 0 first.
+        """
+        import hashlib
+
+        head = (f"occupied-mask v1 {self.width} {self.height} {self.resolution!r} "
+                f"{self.origin[0]!r} {self.origin[1]!r} "
+                f"{(self.origin[2] if len(self.origin) > 2 else 0.0)!r}\n")
+        h = hashlib.sha256(head.encode())
+        h.update(np.ascontiguousarray(self.occupied, dtype=np.uint8).tobytes())
+        return h.hexdigest()
+
+    def world_to_cell(self, xs, ys):
+        """The (row, col) every scoring call uses for world points."""
+        cols = np.floor((np.asarray(xs) - self.origin[0]) / self.resolution).astype(np.int64)
+        rows = self.height - 1 - np.floor(
+            (np.asarray(ys) - self.origin[1]) / self.resolution).astype(np.int64)
+        return rows, cols
+
+    def cell_to_world(self, rows, cols):
+        """Centre of cell (row, col) in `map`, by this matcher's convention."""
+        xs = self.origin[0] + (np.asarray(cols) + 0.5) * self.resolution
+        ys = self.origin[1] + (self.height - 1 - np.asarray(rows) + 0.5) * self.resolution
+        return xs, ys
 
     def _build_likelihood(self, sigma_hit: float):
         """Gaussian likelihood of distance-to-nearest-obstacle.
@@ -156,13 +225,53 @@ class OccupancyMap:
 
     def score_points(self, xs: np.ndarray, ys: np.ndarray) -> float:
         """Mean likelihood of world-frame points. Off-map points score 0."""
-        cols = np.floor((xs - self.origin[0]) / self.resolution).astype(np.int64)
-        rows = self.height - 1 - np.floor((ys - self.origin[1]) / self.resolution).astype(np.int64)
+        rows, cols = self.world_to_cell(xs, ys)
         inside = (rows >= 0) & (rows < self.height) & (cols >= 0) & (cols < self.width)
         if not inside.any():
             return 0.0
         total = self.likelihood[rows[inside], cols[inside]].sum()
         return float(total / xs.size)  # off-map endpoints count as misses
+
+    def score_points_batch(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+        """score_points over the last axis of (P, N) arrays: one score per row."""
+        rows, cols = self.world_to_cell(xs, ys)
+        inside = (rows >= 0) & (rows < self.height) & (cols >= 0) & (cols < self.width)
+        lik = np.zeros(xs.shape)
+        lik[inside] = self.likelihood[rows[inside], cols[inside]]
+        return lik.sum(axis=1) / xs.shape[1]
+
+
+def corner_test(occ_map: OccupancyMap, tol_m: float = 0.001) -> dict:
+    """Map the four corner pixels through the matcher and compare with the map file's
+    convention (origin = outer corner of the bottom-left cell, cell centres, row 0 at
+    the top, yaw 0). The expected centre is computed here from the yaml fields alone.
+
+    Passes iff, at every corner, cell_to_world agrees with the expected centre to
+    tol_m, and world_to_cell (the scoring path) returns the corner pixel for the
+    expected centre and for the four points (res/2 - tol_m) from it along each axis.
+    """
+    import hashlib
+    import json
+
+    res, ox, oy, h, w = (occ_map.resolution, occ_map.origin[0], occ_map.origin[1],
+                         occ_map.height, occ_map.width)
+    rows_out, ok = [], True
+    for r, c in ((0, 0), (0, w - 1), (h - 1, 0), (h - 1, w - 1)):
+        ex = ox + c * res + res / 2.0      # columns grow with +x from the origin corner
+        ey = oy + (h - r) * res - res / 2.0  # row 0 is the top row
+        mx, my = (float(v) for v in occ_map.cell_to_world(r, c))
+        d = res / 2.0 - tol_m
+        probes = [(ex, ey), (ex - d, ey), (ex + d, ey), (ex, ey - d), (ex, ey + d)]
+        back = [tuple(int(v) for v in occ_map.world_to_cell(px, py)) for px, py in probes]
+        err = math.hypot(mx - ex, my - ey)
+        row_ok = err <= tol_m and all(b == (r, c) for b in back)
+        ok &= row_ok
+        rows_out.append({"pixel_row_col": [r, c], "expected_xy": [ex, ey],
+                         "matcher_xy": [mx, my], "error_m": err,
+                         "probes_back_to_pixel": [list(b) for b in back], "ok": row_ok})
+    rec = {"tolerance_m": tol_m, "corners": rows_out, "pass": ok}
+    rec["sha256"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
+    return rec
 
 
 # -------------------------------------------------------------------- scan ---
@@ -253,6 +362,115 @@ def score_pose(occ_map, pts_local, x, y, yaw_deg, lidar_dx, lidar_dy, lidar_yaw_
     return occ_map.score_points(xs, ys)
 
 
+def score_poses(occ_map, pts_local, bx, by, yaw_deg, lidar_dx, lidar_dy, lidar_yaw_deg,
+                chunk=4_000_000):
+    """score_pose for many base_link positions at one yaw (same arithmetic, vectorised)."""
+    yaw = math.radians(yaw_deg)
+    lx = bx + lidar_dx * math.cos(yaw) - lidar_dy * math.sin(yaw)
+    ly = by + lidar_dx * math.sin(yaw) + lidar_dy * math.cos(yaw)
+    total = yaw + math.radians(lidar_yaw_deg)
+    c, s = math.cos(total), math.sin(total)
+    step = max(1, chunk // max(1, len(pts_local)))
+    out = np.empty(len(bx))
+    for i in range(0, len(bx), step):
+        sl = slice(i, i + step)
+        xs = lx[sl, None] + pts_local[None, :, 0] * c - pts_local[None, :, 1] * s
+        ys = ly[sl, None] + pts_local[None, :, 0] * s + pts_local[None, :, 1] * c
+        out[sl] = occ_map.score_points_batch(xs, ys)
+    return out
+
+
+def local_search(occ_map, pts, x0, y0, yaw0, xy_range, xy_step, yaw_range, yaw_step, ext):
+    """Best (score, x, y, yaw_deg) on a grid around (x0, y0, yaw0).
+
+    Same grid and tie order as a loop over yaw, then dx, then dy, keeping the first
+    strictly better score."""
+    offs = np.arange(-xy_range, xy_range + 1e-9, xy_step)
+    gx, gy = np.meshgrid(x0 + offs, y0 + offs, indexing="ij")
+    bx, by = gx.ravel(), gy.ravel()
+    best = (-1.0, x0, y0, yaw0)
+    for yaw in np.arange(yaw0 - yaw_range, yaw0 + yaw_range + 1e-9, yaw_step):
+        sc = score_poses(occ_map, pts, bx, by, yaw, *ext)
+        i = int(np.argmax(sc))
+        if sc[i] > best[0]:
+            best = (float(sc[i]), float(bx[i]), float(by[i]), float(yaw))
+    return best
+
+
+def score_grid(occ_map, pts_local, yaw_deg, lidar_dx, lidar_dy, lidar_yaw_deg):
+    """score_pose with base_link at the centre of EVERY cell, at one yaw: (H, W).
+
+    With the base at a cell centre, a world point base + o falls in the cell offset
+    by (-floor(o_y/res + 0.5), floor(o_x/res + 0.5)), so the score is a correlation
+    of the likelihood field with the scan's offset histogram (zero off the map)."""
+    from scipy.signal import correlate
+
+    yaw = math.radians(yaw_deg)
+    total = yaw + math.radians(lidar_yaw_deg)
+    c, s = math.cos(total), math.sin(total)
+    ox = lidar_dx * math.cos(yaw) - lidar_dy * math.sin(yaw) + pts_local[:, 0] * c - pts_local[:, 1] * s
+    oy = lidar_dx * math.sin(yaw) + lidar_dy * math.cos(yaw) + pts_local[:, 0] * s + pts_local[:, 1] * c
+    res = occ_map.resolution
+    dc = np.floor(ox / res + 0.5).astype(np.int64)
+    dr = -np.floor(oy / res + 0.5).astype(np.int64)
+    rad = int(max(np.abs(dc).max(), np.abs(dr).max()))
+    kern = np.zeros((2 * rad + 1, 2 * rad + 1))
+    np.add.at(kern, (dr + rad, dc + rad), 1.0)
+    out = correlate(occ_map.likelihood, kern, mode="same", method="fft")
+    return out / len(pts_local)
+
+
+def wide_search(occ_map, pts, ext, *, yaw_step, n_peaks, dist, margin, fine):
+    """Search the whole map with no prior, then apply the ambiguity test.
+
+    Coarse: score_grid at every non-occupied cell centre for yaws -180..180 by
+    yaw_step; the best yaw per cell; local maxima (3x3) of that, top n_peaks by
+    coarse score. Fine: local_search(*fine) around each. The winner is the best
+    refined peak. The competitor is the best refined peak farther than `dist` m
+    from the winner, drawn from the top n_peaks local maxima whose coarse position
+    is farther than dist - 2 * fine xy range. Ambiguous iff competitor score >=
+    winner score - margin.
+    """
+    from scipy.ndimage import maximum_filter
+
+    best = np.full(occ_map.likelihood.shape, -1.0)
+    best_yaw = np.zeros(best.shape)
+    for yaw in np.arange(-180.0, 180.0, yaw_step):
+        g = score_grid(occ_map, pts, yaw, *ext)
+        upd = g > best
+        best[upd], best_yaw[upd] = g[upd], yaw
+    best[occ_map.occupied] = -1.0
+    is_peak = (best == maximum_filter(best, size=3, mode="constant", cval=-1.0)) & (best > 0)
+    pr, pc = np.nonzero(is_peak)
+    order = np.argsort(-best[pr, pc], kind="stable")
+    pr, pc = pr[order], pc[order]
+    px, py = occ_map.cell_to_world(pr, pc)
+
+    def refine(idx):
+        out = []
+        for i in idx:
+            s, x, y, yw = local_search(occ_map, pts, float(px[i]), float(py[i]),
+                                       float(best_yaw[pr[i], pc[i]]), *fine, ext)
+            out.append({"score": s, "x": x, "y": y, "yaw_deg": (yw + 180.0) % 360.0 - 180.0,
+                        "coarse_score": float(best[pr[i], pc[i]])})
+        return out
+
+    cands = refine(range(min(n_peaks, len(pr))))
+    if not cands:
+        return {"winner": None, "competitor": None, "ambiguous": None, "n_coarse_peaks": 0}
+    win = max(cands, key=lambda d: d["score"])
+    far = np.hypot(px - win["x"], py - win["y"]) > dist - 2.0 * fine[0]
+    comp = [d for d in refine(np.nonzero(far)[0][:n_peaks])
+            if math.hypot(d["x"] - win["x"], d["y"] - win["y"]) > dist]
+    comp = max(comp, key=lambda d: d["score"]) if comp else None
+    amb = comp is not None and comp["score"] >= win["score"] - margin
+    return {"winner": win, "competitor": comp, "ambiguous": bool(amb),
+            "gap": (win["score"] - comp["score"]) if comp else None,
+            "competitor_dist_m": (math.hypot(comp["x"] - win["x"], comp["y"] - win["y"])
+                                  if comp else None),
+            "n_coarse_peaks": int(len(pr))}
+
+
 def main() -> int:
     p = argparse.ArgumentParser(
         description="Measure map-frame heading from scan-to-map geometry.",
@@ -294,6 +512,9 @@ def main() -> int:
     print(f"map: {args.map}  {occ_map.width}x{occ_map.height} @ {occ_map.resolution} m/px  "
           f"occupied={int(occ_map.occupied.sum())} cells  "
           f"likelihood={'exact (scipy)' if occ_map.exact else 'coarse (no scipy)'}")
+    print(f"     origin={occ_map.origin} image sha256={occ_map.load_record['image_sha256']}\n"
+          f"     occupied-mask sha256={occ_map.load_record['mask_sha256']}  "
+          f"four-corner convention test: {'PASS' if corner_test(occ_map)['pass'] else 'FAIL'}")
 
     msgs = (scans_live(args.topic, args.scans, args.live_timeout) if args.live
             else scans_from_bag(args.bag, args.topic, args.scans))

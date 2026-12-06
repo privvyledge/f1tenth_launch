@@ -95,6 +95,11 @@ TOPICS_ACTUATOR=$(_ns \
   vehicle/commands/servo/position \
   cmd_vel)
 
+# --------------------------------------------------------------- joystick ----
+# The operator's button presses, on the bag's own clock: a survey-fit drive labels
+# each sticker placement with them (still_stop_fits.py --protocol).
+TOPICS_JOY=$(_ns joy)
+
 # ------------------------------------------------------------ odometry ----
 TOPICS_ODOM_LOCAL=$(_ns \
   odometry/local \
@@ -172,7 +177,7 @@ set_for() {
     mapping)
       printf '%s\n' "$TOPICS_TF" "$TOPICS_LIDAR" "$TOPICS_CAMERA" \
                     "$TOPICS_VEHICLE" "$TOPICS_ACTUATOR" \
-                    "$TOPICS_ODOM_LOCAL" "$TOPICS_ODOM_VSLAM" ;;
+                    "$TOPICS_ODOM_LOCAL" "$TOPICS_ODOM_VSLAM" "$TOPICS_JOY" ;;
     drive)
       # The multi-bag driven-session set (25_drive_session.sh): offline mapping
       # AND trajectory-tracking runs are recorded with one identical set, so the
@@ -209,7 +214,7 @@ set_for() {
       # No image streams at all -- see TOPICS_CAMERA_IMU for why that matters.
       printf '%s\n' "$TOPICS_TF" "$TOPICS_LIDAR" "$TOPICS_VEHICLE" \
                     "$TOPICS_ACTUATOR" "$TOPICS_ODOM_LOCAL" \
-                    "$TOPICS_CAMERA_IMU"
+                    "$TOPICS_CAMERA_IMU" "$TOPICS_JOY"
       if [[ "${USE_GPU,,}" == "true" ]]; then
         printf '%s\n' "$TOPICS_ODOM_VSLAM"
       fi
