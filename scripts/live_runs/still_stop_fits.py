@@ -96,6 +96,13 @@ class Fault(Exception):
     """A pre-listed fault: the attempt is void, observable without any fit."""
 
 
+def refuse(msg):
+    """A setup error found before any bag is read (wrong code, pins, arguments,
+    missing scipy): not a fault, no attempt is used; fix it and run the same bag."""
+    print(f'REFUSED (no attempt used): {msg}', file=sys.stderr)
+    sys.exit(2)
+
+
 # ------------------------------------------------------------------ poses ---
 def yaw_q(q):
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
@@ -123,7 +130,7 @@ def wrap_deg(a):
 
 # -------------------------------------------------------------------- bag ---
 def read_bag(bag, ns, scan_topic, odom_topic='odometry/local', joy_topic=None):
-    """odometry (t, x, y, yaw, v, w), [(t, LaserScan)], joy [(stamp, recv, buttons)],
+    """odometry (t, x, y, yaw, |v_xy|, w), [(t, LaserScan)], joy [(stamp, recv, buttons)],
     and a summary (duration, counts) for the fault checks."""
     import rosbag2_py
     from rclpy.serialization import deserialize_message
@@ -141,9 +148,11 @@ def read_bag(bag, ns, scan_topic, odom_topic='odometry/local', joy_topic=None):
     except Exception as e:  # noqa: BLE001 - any open failure is the same fault
         raise Fault(f'{bag}: bag cannot be opened ({e})') from e
     have = {m.name for m in r.get_all_topics_and_types()}
-    for t in (odom_t, scan_t) + ((joy_t,) if joy_t else ()):
+    for t in (odom_t, scan_t):
         if t not in have:
             raise Fault(f'{bag}: no {t}')
+    if joy_t and joy_t not in have:
+        raise Fault(f'{bag}: joy topic absent ({joy_t}): no label record')
     r.set_filter(rosbag2_py.StorageFilter(topics=[t for t in (odom_t, scan_t, joy_t) if t]))
     odom, scans, joy = [], [], []
     try:
@@ -154,7 +163,8 @@ def read_bag(bag, ns, scan_topic, odom_topic='odometry/local', joy_topic=None):
                 s = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
                 tw = m.twist.twist
                 odom.append((s, m.pose.pose.position.x, m.pose.pose.position.y,
-                             yaw_q(m.pose.pose.orientation), tw.linear.x, tw.angular.z))
+                             yaw_q(m.pose.pose.orientation), math.hypot(tw.linear.x, tw.linear.y),
+                             tw.angular.z))
             elif topic == scan_t:
                 m = deserialize_message(data, LaserScan)
                 scans.append((m.header.stamp.sec + m.header.stamp.nanosec * 1e-9, m))
@@ -208,22 +218,39 @@ def odom_at(odom, t):
 
 
 # ------------------------------------------------------------------ labels ---
+LABEL_CLOCK_BOUND_S = 0.5
+
+
 def label_events(joy, buttons):
     """Rising edges of the pinned buttons: [(t, kind, stamp, recv)], time-sorted.
 
-    t is the Joy header stamp (the clock odometry and scans are stamped on); a
-    zero stamp falls back to the bag receive time, recorded per event."""
+    t is the Joy header stamp, the clock odometry and scans are stamped on. If
+    every Joy stamp in the drive is zero, the bag receive time is used for all
+    of them instead; the two clocks are never mixed in one drive."""
     roles = {int(v): k for k, v in buttons.items()}
+    header = any(stamp > 0 for stamp, _, _ in joy)
     prev, out = {}, []
     for stamp, recv, btns in joy:
         for idx, kind in roles.items():
             now = btns[idx] if idx < len(btns) else 0
             if now and not prev.get(idx, 0):
-                out.append({'t': stamp if stamp > 0 else recv, 'kind': kind,
+                out.append({'t': stamp if header else recv, 'kind': kind,
                             'stamp': stamp, 'recv': recv,
-                            'clock': 'header' if stamp > 0 else 'receive'})
+                            'clock': 'header' if header else 'receive'})
             prev[idx] = now
     return sorted(out, key=lambda e: e['t'])
+
+
+def label_clock_problem(events):
+    """Why the drive's labels cannot be trusted on the bag clock, or ''."""
+    if not events or events[0]['clock'] == 'receive':
+        return ''
+    bad = [e for e in events if e['stamp'] <= 0
+           or abs(e['recv'] - e['stamp']) > LABEL_CLOCK_BOUND_S]
+    if bad:
+        return (f'{len(bad)} label event(s) with a zero stamp or |receive - stamp| > '
+                f'{LABEL_CLOCK_BOUND_S} s')
+    return ''
 
 
 def placements_from_events(events, n_lines):
@@ -232,19 +259,19 @@ def placements_from_events(events, n_lines):
     START opens the current line; END closes it (one placement, next line); CANCEL
     drops an open placement and the same line is used again; SKIP marks the
     current line skipped (closing any open placement first) and moves on. A START
-    while one is open makes overlapping placements: the drive is void. END or
-    CANCEL with nothing open is recorded and changes nothing. A START left open
-    at the end has no END: that line is 'no_end'. Lines never reached are
-    'not_reached'; placements beyond the last line are 'unplanned'."""
+    while one is open restarts that same line from the new press (one car is on
+    one spot, so placements never overlap). END or CANCEL with nothing open is
+    recorded and changes nothing. A START left open at the end has no END: that
+    line is 'no_end'. Lines never reached are 'not_reached'; placements beyond the
+    last line are 'unplanned'."""
     lines = [{'line': i, 'status': 'not_reached'} for i in range(n_lines)]
-    unplanned, anomalies, void = [], [], False
+    unplanned, anomalies = [], []
     cur, open_t = 0, None
     for e in events:
         k, t = e['kind'], e['t']
         if k == 'start':
             if open_t is not None:
-                void = True
-                anomalies.append({'t': t, 'what': 'START while a placement is open: overlap, drive void'})
+                anomalies.append({'t': t, 'what': f'START again: line restarted (was opened at {open_t:.3f})'})
             open_t = t
         elif k == 'end':
             if open_t is None:
@@ -277,7 +304,7 @@ def placements_from_events(events, n_lines):
         lines[cur].update(status='no_end', start=open_t)
     elif open_t is not None:
         anomalies.append({'t': open_t, 'what': 'START past the last line, never ended'})
-    return lines, unplanned, anomalies, void
+    return lines, unplanned, anomalies
 
 
 # -------------------------------------------------------------------- fit ---
@@ -407,10 +434,19 @@ def load_protocol(path):
     st = proto.get('settings', {})
     missing = [k for k in list(SETTING_KEYS) + sorted(PROTOCOL_ONLY_KEYS) if k not in st]
     if missing:
-        sys.exit(f'{path}: settings missing {missing}')
+        refuse(f'{path}: settings missing {missing}')
     extra = [k for k in st if k not in SETTING_KEYS and k not in PROTOCOL_ONLY_KEYS]
     if extra:
-        sys.exit(f'{path}: unknown settings {extra}')
+        refuse(f'{path}: unknown settings {extra}')
+    st_fit = {str(i) for q in proto['stickers']['fit'].values() for i in q}
+    st_chk = {str(i) for i in proto['stickers']['check'].values()}
+    roles = {(str(p['sticker']), p['role']) for d in proto['drives'] for p in d['placements']}
+    if ({k for k, r in roles if r == 'fit'} != st_fit or {k for k, r in roles if r == 'check'} != st_chk
+            or st_fit & st_chk):
+        refuse(f'{path}: stickers: and the roles in drives: disagree')
+    for k in ('yaml_sha256', 'image_sha256', 'mask_sha256'):
+        if not proto.get('map', {}).get(k):
+            refuse(f'{path}: map.{k} is not pinned; pin the map before any attempt')
     return proto
 
 
@@ -421,7 +457,7 @@ def check_code_pins(proto):
             'still_stop_fits_sha256': file_sha256(os.path.join(HERE, 'still_stop_fits.py'))}
     bad = {k: (pins.get(k), v) for k, v in have.items() if pins.get(k) != v}
     if bad:
-        sys.exit(f'code differs from the protocol pins: {bad}')
+        refuse(f'code differs from the protocol pins: {bad}')
     try:
         head = subprocess.run(['git', '-C', HERE, 'rev-parse', 'HEAD'], capture_output=True,
                               text=True, check=True).stdout.strip()
@@ -435,20 +471,30 @@ def run_protocol(args):
     proto = load_protocol(proto_path)
     cfg = dict(proto['settings'])
     code = check_code_pins(proto)
+    for done in ('receipt.yaml', 'fault_record.yaml'):
+        if os.path.exists(os.path.join(args.out_dir, done)):
+            refuse(f'{args.out_dir} already holds {done}: every run gets a new --out-dir')
     os.makedirs(args.out_dir, exist_ok=True)
     faults = []
 
     survey_path = proto['survey']['path']
     if file_sha256(survey_path) != proto['survey']['sha256']:
-        sys.exit(f'{survey_path}: sha256 differs from the protocol pin; condition (iii\') fails')
+        refuse(f'{survey_path}: sha256 differs from the protocol pin; condition (iii\') fails')
     survey = read_survey(survey_path)
 
     bags = dict(b.split('=', 1) for b in args.bag)
     drives = proto['drives']
     unknown = sorted(set(bags) - {d['name'] for d in drives})
     if unknown:
-        sys.exit(f'--bag names not in the protocol: {unknown}')
+        refuse(f'--bag names not in the protocol: {unknown}')
 
+    try:
+        import scipy  # noqa: F401 - the exact likelihood field and the wide search need it
+    except ImportError:
+        refuse('scipy is not installed: the 0.85 gate is defined on the exact likelihood field')
+    pin = proto['map']
+    if file_sha256(args.map) != pin['yaml_sha256']:
+        refuse(f'{args.map}: yaml sha256 differs from the protocol\'s pinned map')
     try:
         occ = OccupancyMap(args.map, cfg['sigma_hit'])
         corners = corner_test(occ)
@@ -457,6 +503,9 @@ def run_protocol(args):
     except (SystemExit, Fault, OSError, KeyError, ValueError) as e:
         faults.append({'fault': 'map fails to load', 'evidence': str(e)})
         occ = None
+    if occ is not None and (occ.load_record['image_sha256'] != pin['image_sha256']
+                            or occ.load_record['mask_sha256'] != pin['mask_sha256']):
+        refuse('map image or occupied-mask sha256 differs from the protocol\'s pinned map')
 
     loaded = {}
     for d in drives:
@@ -495,7 +544,8 @@ def run_protocol(args):
         odom, scans, joy, summ = loaded[name]
         plan = d['placements']
         events = label_events(joy, cfg['buttons'])
-        lines, unplanned, anomalies, void = placements_from_events(events, len(plan))
+        lines, unplanned, anomalies = placements_from_events(events, len(plan))
+        void = label_clock_problem(events)
         for e in events:
             label_log.append({'drive': name, **e})
             align_log.append({'drive': name, 'kind': e['kind'], 'stamp': e['stamp'],
@@ -527,7 +577,7 @@ def run_protocol(args):
             sid = str(p['sticker'])
             sx, sy = survey[sid]
             f = fit_by_line.get(ln['line'])
-            status = ('void (overlapping placements)' if void and ln['status'] == 'placed'
+            status = (f'void ({void})' if void and ln['status'] == 'placed'
                       else ln['status'] if ln['status'] != 'placed'
                       else 'stop' if f is not None else 'no window')
             rows.append({

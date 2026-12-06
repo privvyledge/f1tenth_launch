@@ -146,25 +146,36 @@ def ev(*seq):
 
 
 def test_placements_state_machine():
-    lines, unpl, anom, void = ssf.placements_from_events(
+    lines, unpl, anom = ssf.placements_from_events(
         ev('start', 'end', 'start', 'cancel', 'start', 'end', 'skip', 'end'), 4)
     assert [ln['status'] for ln in lines] == ['placed', 'placed', 'skipped', 'not_reached']
     assert lines[1]['start'] == 4.0 and lines[1]['cancelled'] == [[2.0, 3.0]]
-    assert not void and any('END with no open' in a['what'] for a in anom)
-    lines, _, _, void = ssf.placements_from_events(ev('start', 'start', 'end'), 2)
-    assert void
-    lines, unpl, _, _ = ssf.placements_from_events(ev('start', 'end', 'start'), 1)
+    assert any('END with no open' in a['what'] for a in anom)
+    lines, _, anom = ssf.placements_from_events(ev('start', 'start', 'end'), 2)
+    assert lines[0]['start'] == 1.0 and lines[0]['status'] == 'placed'  # restarted
+    assert lines[1]['status'] == 'not_reached' and 'restarted' in anom[0]['what']
+    lines, unpl, _ = ssf.placements_from_events(ev('start', 'end', 'start'), 1)
     assert lines[0]['status'] == 'placed' and not unpl
-    lines, _, _, _ = ssf.placements_from_events(ev('start', 'end', 'start'), 2)
+    lines, _, _ = ssf.placements_from_events(ev('start', 'end', 'start'), 2)
     assert lines[1]['status'] == 'no_end'
 
 
 def test_label_events_rising_edges():
+    btn = {'start': 0, 'end': 1, 'cancel': 2, 'skip': 3}
     joy = [(1.0, 1.1, (0, 0, 0, 0)), (2.0, 2.1, (1, 0, 0, 0)), (2.1, 2.2, (1, 0, 0, 0)),
-           (3.0, 3.1, (0, 1, 0, 0)), (0.0, 4.1, (1, 0, 0, 0))]
-    e = ssf.label_events(joy, {'start': 0, 'end': 1, 'cancel': 2, 'skip': 3})
-    assert [(x['kind'], x['t'], x['clock']) for x in e] == [
-        ('start', 2.0, 'header'), ('end', 3.0, 'header'), ('start', 4.1, 'receive')]
+           (3.0, 3.1, (0, 1, 0, 0)), (3.5, 3.6, (0, 0, 0, 0))]
+    e = ssf.label_events(joy, btn)
+    assert [(x['kind'], x['t'], x['clock']) for x in e] == [('start', 2.0, 'header'),
+                                                           ('end', 3.0, 'header')]
+    assert ssf.label_clock_problem(e) == ''
+    # all-zero stamps: receive time for every event, never mixed
+    e0 = ssf.label_events([(0.0, r, b) for _, r, b in joy], btn)
+    assert [x['t'] for x in e0] == [2.1, 3.1] and ssf.label_clock_problem(e0) == ''
+    # one zero stamp among real ones, or a stamp far from receive time: labels void
+    bad = joy[:3] + [(0.0, 3.1, (0, 1, 0, 0))]
+    assert ssf.label_clock_problem(ssf.label_events(bad, btn))
+    late = joy[:3] + [(3.0, 4.0, (0, 1, 0, 0))]
+    assert ssf.label_clock_problem(ssf.label_events(late, btn))
 
 
 def test_chained_prior_identity():
@@ -256,7 +267,11 @@ def test_protocol_end_to_end(tmp_path, monkeypatch):
                                 'min_baseline_m': 0.5, 'max_rms_m': 0.10,
                                 'min_check_stickers': 0, 'max_check_residual_m': 0.15}})
     here = os.path.dirname(os.path.abspath(__file__))
-    proto = {'code': {'heading_from_scan_sha256': hfs.file_sha256(os.path.join(here, 'heading_from_scan.py')),
+    mp = str(tmp_path / 'm.yaml')
+    proto = {'map': {'yaml_sha256': hfs.file_sha256(mp), 'image_sha256': m.load_record['image_sha256'],
+                     'mask_sha256': m.load_record['mask_sha256']},
+             'stickers': {'fit': {'a': [1, 2, 4]}, 'check': {'a': 3}},
+             'code': {'heading_from_scan_sha256': hfs.file_sha256(os.path.join(here, 'heading_from_scan.py')),
                       'still_stop_fits_sha256': hfs.file_sha256(os.path.join(here, 'still_stop_fits.py'))},
              'survey': {'path': str(tmp_path / 'survey.csv'),
                         'sha256': hfs.file_sha256(str(tmp_path / 'survey.csv'))},
@@ -272,6 +287,9 @@ def test_protocol_end_to_end(tmp_path, monkeypatch):
                            bag=[f'd1={tmp_path / "bag"}'],
                            out_dir=str(tmp_path / 'out'))
     assert ssf.run_protocol(args) == 0
+    with pytest.raises(SystemExit) as again:  # a second run into the same dir is refused
+        ssf.run_protocol(args)
+    assert again.value.code == 2
     rec = yaml.safe_load((tmp_path / 'out' / 'receipt.yaml').read_text())
     rows = rec['rows']
     assert [r['status'] for r in rows] == ['stop', 'stop', 'skipped', 'stop']
