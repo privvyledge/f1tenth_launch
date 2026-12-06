@@ -1,0 +1,242 @@
+# Survey -> map fit protocol, v1 (2026-12-06).
+#
+# What this is: the fixed recipe for registering the sticker survey (lucio_gt) to the
+# map the next mapping drive builds, by scan-matching the car at surveyed spots.
+# It is read by `still_stop_fits.py --protocol`, which takes every setting from here
+# and refuses to run if its own code differs from the shas pinned below.
+# Written for MATH_SPEC v1.18, section 0.11 item 7, "the new-map branch".
+#
+# Run after each attempt's drive (offline, on the workstation):
+#   python3 scripts/live_runs/still_stop_fits.py --protocol scripts/live_runs/survey_fit_protocol_v1.yaml \
+#       --map <the new map>.yaml --bag sfit=<that attempt's bag dir> --out-dir <receipt dir>
+
+protocol: survey_map_fit
+version: 1
+written: 2026-12-06
+spec: {file: MATH_SPEC.md, version: v1.18, sha256: 1ab10311d9eeeef8fbede527e39b46eca54bd6ed996adfb8f15a4ae0d5b8435e}
+
+# (a) The scan-matching code. The tool checks both file shas at start-up.
+code:
+  repository: f1tenth_launch
+  commit: 06212190a3bdb70dcd673382eb8c951e8cb0ec5d
+  heading_from_scan_sha256: 3501ca2800c8be5c80565753ab9c7ada9ab68c167e4d433fe60d066a474a7e21
+  still_stop_fits_sha256: ff3b8535f36e3cfe6ae9d5608791797c8ecc2b8372144437bad240c512e7697b
+
+# The map: the one f1tenth_launch builds from its next mapping drive (B3), the map lab
+# day A runs on. Filled in after B3 and BEFORE attempt 1's drive (the protocol's sha is
+# recorded then); the tool refuses to run with these empty or with any other map. The
+# mask hash is the one heading_from_scan.py prints when it loads the map. The receipt
+# also records resolution, origin, the load log and the four-corner convention test
+# (origin yaw must be 0 or the map is refused).
+map:
+  yaml_sha256:
+  image_sha256:
+  mask_sha256:
+
+survey:
+  path: /mnt/c/Users/boluo/OneDrive - Florida State University/MyFSU_OneDrive/CoCurricular/Research/Dr Anubi/Research/Collaborations/CAPS People/LUSCIO_ROS/data/webcam/07132023/stickers/all_world_coordinates_with_id_only.csv
+  sha256: 49e7a3d8733a3ad46ccecbcd74349be326a9c910af29371feac32dc9c5ca6445
+
+# (b) Reference point: the rear-axle centre (base_link) is placed over the surveyed spot.
+# The stickers were laid on floor-tile corners; most are gone, so the spot is the tile
+# corner, found from the tile grid and the surviving blobs (the operator's card shows
+# each one on the grid). The matcher fits base_link directly; the lidar sits at
+# +0.0842 m x, 0 y, yaw 0 from it (static TF, a CAD figure; mounting yaw unmeasured,
+# assumed 0). AMCL and the particle filter are never read, not even as a seed.
+
+# (c) Stop rule and matcher settings. Every key is required by the tool.
+settings:
+  ns: gosling1
+  scan_topic: lidar/scan_filtered
+  odom_topic: odometry/local
+  joy_topic: joy
+  # A still window: planar speed hypot(vx, vy) < still_v and |yaw rate| < still_w on
+  # odometry/local for >= min_still s,
+  # trim s dropped at each end (so >= 3 s remain). A still stretch is also cut at every
+  # button press, so pressing START or END while the car is stopped loses nothing; with
+  # this cut no window can straddle a placement's START or END.
+  min_still: 5.0
+  trim: 1.0
+  still_v: 0.02
+  still_w: 0.02
+  split_windows_at_labels: true
+  # One pooled fit per window from its first 20 scans after trim (fewer: not gated).
+  scans: 20
+  gate: 0.85
+  lidar_dx: 0.0842
+  lidar_dy: 0.0
+  lidar_yaw: 0.0
+  sigma_hit: 0.10
+  range_min: 0.15
+  range_max: 10.0
+  # Prior-window search, around T_map,k = T_map,p (+) inv(T_odom,p) (+) T_odom,k (p = the
+  # previous gated stop of the same drive; odometry read at each window's first fitted
+  # scan): coarse on every 4th point, then fine on all points. A fit within one step of
+  # the window's edge counts as "on the edge".
+  prior_xy_range: 0.40
+  prior_xy_step: 0.05
+  prior_yaw_range: 12.0
+  prior_yaw_step: 1.0
+  prior_coarse_stride: 4
+  fine_xy_range: 0.06
+  fine_xy_step: 0.01
+  fine_yaw_range: 1.5
+  fine_yaw_step: 0.1
+  # Wide search (no prior): every non-occupied cell, yaw -180..180 by 1 deg, top 20
+  # local maxima refined with the fine search (a far peak ranked below 20th on the
+  # coarse score is never refined; the receipt records how many coarse peaks existed). Used for the first stop of each drive,
+  # any stop with no earlier gated stop in its drive, and once for any stop whose prior
+  # fit fails the gate or is on the edge. Gated iff score >= gate AND no refined peak
+  # farther than ambiguity_dist m scores >= best - ambiguity_margin.
+  wide_yaw_step: 1.0
+  wide_n_peaks: 20
+  ambiguity_dist: 0.40
+  ambiguity_margin: 0.04
+  # (f) Labels: rising edges of these /gosling1/joy buttons (SDL indices, DualSense:
+  # Cross 0, Circle 1, Square 2, Triangle 3), stamped by the Joy header (bag clock).
+  # One clock per drive: if every Joy stamp is zero, receive time is used for all; a zero
+  # stamp among real ones, or |receive - stamp| > 0.5 s, voids that drive's labels.
+  buttons: {start: 0, end: 1, cancel: 2, skip: 3}
+  quadrant_split: 0.2285
+  # Faults: a DDS stall is fewer scan_filtered messages than this fraction of the bag's
+  # duration x this rate.
+  dds_min_rate_hz: 8.0
+  dds_min_fraction: 0.8
+  # (iv') and (v').
+  pass:
+    min_fit_stickers: 10
+    min_fit_per_quadrant: 2
+    min_baseline_m: 2.5
+    max_rms_m: 0.10
+    min_check_stickers: 3
+    max_check_residual_m: 0.15
+
+# Why D = 0.40 m and M = 0.04 (scripts/analysis/wide_search_calibration.py, matcher as in
+# the commit above). Only one non-LUSCIO bag with >= 5 s stops was reachable on
+# 2026-12-06 (the armA and lab_20261121 bags sit on velox1/gosling1, both offline; the
+# local 2026-05-25 loop bag has no still stretch >= 5 s):
+# detection_093214_laser (2026-08-05; mcap sha256 011f454c..., metadata 9226ec86...)
+# against map 20260805 (image 4ba7c06c...). Its 4 windows are ONE parked pose, cut into
+# 18 non-overlapping 20-scan fits.
+# - The winner's own peak ends 0.30-0.35 m out (first minimum of the score-vs-distance
+#   profile in all 18), so D = 0.40 m, one cell past it.
+# - Repeated fits of that one placement varied in score by up to 0.038 (std up to
+#   0.013), so a peak within 0.04 cannot be told from the winner: M = 0.04.
+# - Observed gaps to the best peak beyond D were 0.042-0.085. In-sample only: M was set
+#   just under the smallest gap seen, on the same 18 fits. A second basin 0.58-0.73 m
+#   away sat within 0.042-0.085 of the winner, so a similar spot can flip with noise.
+# - Mismatch with the real use, stated rather than fixed: one pose (vs ~25 spots), the
+#   old map (vs B3's), truncated scans (vs full 625-point scans), scores 0.72-0.78 (vs
+#   >= 0.85); M is in absolute score units and may not transfer. A wrongly gated wide fit
+#   shows up as a residual outlier, so the main risk is yield, not a false pass.
+# - Scores there were 0.72-0.78, below the 0.85 gate. Those scans predate the lidar
+#   sector fix (bug-302) and the map was built from the same truncated scans; the new
+#   map and full scans are expected to score higher, but gate yield is a stated risk.
+# - A wide search took 31-52 s per stop.
+calibration:
+  csv: scripts/live_runs/survey_fit_calibration_20261206.csv
+  csv_sha256: 7d08f3593393172911614147f68716e77b80ccc749a9516ee20788ab5acda3ab
+
+# (d) Stickers. Fit: 20 ids, 5 per quadrant. Check: 4 ids, one per quadrant, none a fit
+# sticker. No sticker on the split line (15, 38, 61, 84). Planned second stops: 51 (start
+# and end) and each check sticker. A sticker with several gated stops counts once, at
+# the median of their positions.
+stickers:
+  fit:  {NW: [0, 31, 3, 37, 10], NE: [46, 77, 49, 83, 56], SW: [4, 39, 7, 45, 18], SE: [50, 85, 53, 91, 51]}
+  check: {NW: 25, NE: 71, SW: 29, SE: 75}
+
+# (e) Drives and order. One drive per attempt, named sfit (pass it as --bag sfit=<dir>);
+# the bag directories are sfit_a1, sfit_a2, sfit_a3 for attempts 1-3.
+drives:
+  - name: sfit
+    placements:
+      - {sticker: 51, role: fit}     # 1  start, parking spot
+      - {sticker: 53, role: fit}
+      - {sticker: 75, role: check}
+      - {sticker: 91, role: fit}
+      - {sticker: 85, role: fit}     # 5
+      - {sticker: 50, role: fit}
+      - {sticker: 49, role: fit}
+      - {sticker: 83, role: fit}
+      - {sticker: 71, role: check}
+      - {sticker: 56, role: fit}     # 10
+      - {sticker: 77, role: fit}
+      - {sticker: 46, role: fit}
+      - {sticker: 31, role: fit}
+      - {sticker: 0, role: fit}
+      - {sticker: 10, role: fit}     # 15
+      - {sticker: 25, role: check}
+      - {sticker: 3, role: fit}
+      - {sticker: 37, role: fit}
+      - {sticker: 39, role: fit}
+      - {sticker: 4, role: fit}      # 20
+      - {sticker: 18, role: fit}
+      - {sticker: 29, role: check}
+      - {sticker: 7, role: fit}
+      - {sticker: 45, role: fit}
+      - {sticker: 29, role: check}   # 25 second stops
+      - {sticker: 25, role: check}
+      - {sticker: 71, role: check}
+      - {sticker: 75, role: check}
+      - {sticker: 51, role: fit}     # 29 end, parking spot
+
+# (f) The label record. At each card line:
+#   1. get the rear-axle centre over the spot (roll it by hand, or teleop if the idle
+#      VESC resists pushing; never lift the car, odometry must stay valid);
+#   2. step back at least 2 m, out of the lidar's view if possible (the fit uses the
+#      first ~3 s, and legs near the car are not in the map);
+#   3. press Cross (START); 4. stay still ~8 s; 5. press Circle (END); 6. move on.
+#   Square (CANCEL) drops an open placement and the same line is redone; Triangle (SKIP)
+#   marks the line missing and moves on.
+# Rules (applied by the tool): a placement is START..END; its stop is the LAST still
+# window wholly inside it (so a nudge is harmless); windows outside every placement are
+# transit and change nothing. START while a placement is open restarts that same line
+# (one car sits on one spot, so placements cannot overlap). END/CANCEL with nothing open
+# are recorded and ignored. A missed START or an unannounced skip shifts every later
+# label by one line; the card's "next line" button is the operator's count.
+# A START with no END leaves that line "no_end". Every planned line gets a receipt row.
+# The record is /gosling1/joy in the bag itself (same clock as odometry and scans); the
+# receipt hashes the extracted event list and the header-vs-receive-time alignment.
+# Before the first drive: check the button indices with `ros2 topic echo /gosling1/joy`;
+# if they differ from 0-3, this file is corrected and re-hashed before any recording.
+#
+# Recording (no images, so VSLAM is not starved, bug-272). amcl_pose is recorded for the
+# spec's recorded-only localizer fits; the fit tool never reads it (topic filter):
+#   ros2 bag record -o sfit_a<k> /gosling1/odometry/local /gosling1/lidar/scan_filtered \
+#       /gosling1/lidar/scan /gosling1/joy /gosling1/tf /gosling1/tf_static /gosling1/amcl_pose
+#
+# Before attempt 1 (not an attempt, not used in any fit): `ros2 topic list` shows
+# /gosling1/{joy,odometry/local,lidar/scan_filtered,amcl_pose}; parked, odometry/local
+# twist stays under 0.02; `ip neigh` shows every DDS peer REACHABLE; the button indices
+# check above; and optionally a 3-placement practice bag (sfit_dry) on stickers not in
+# this protocol, run through the tool to see the gate yield on the new map. It informs
+# the owner only and does not change anything here.
+
+# (g) SE(theta) = sigma / sqrt(sum |p~|^2), sigma^2 = sum |r|^2 / (2n - 3), over the n
+# gated fit stickers; reported missing with its reason if it cannot be computed.
+# Recorded as not computed by this tool: the heading-informed theta (no survey-frame
+# heading exists at a placement: the car is not squared to the grid), per-bag fits (none
+# predeclared). AMCL fits on the same stops are computed afterwards, recorded only, by a
+# separate script from the recorded amcl_pose; they change nothing.
+
+attempts:
+  max: 3                      # every attempt counted, faulted ones included
+  rule: >-
+    After a failed or faulted attempt the next follows with a fresh drive under this
+    protocol, every setting unchanged; stop at the first pass or after 3. Nobody decides
+    in between whether to continue. A crash may be fixed by a new commit that touches no
+    pinned setting; the protocol then becomes v1.1 with only the commit and file shas
+    changed, re-hashed and recorded in the buglog and with the paper session before the
+    next attempt's drive. Each attempt's bag is processed once; every run of the tool,
+    re-runs after a refusal included, is logged in the buglog with its output directory.
+  refusals: >-
+    Not faults, no attempt used: setup errors the tool finds before reading any bag
+    (code or survey sha differs from the pins, the map differs from the pinned map,
+    stickers: disagrees with drives:, an unknown drive name, missing scipy, an output
+    directory that already holds a receipt). Exit code 2. Fix and run the same bag again.
+  faults:                     # observable without any fit; the attempt is void
+    - the tool crashes (exits nonzero other than a refusal) before the receipt is written
+    - the bag is missing or truncated (ros2 bag info fails, or no scan or odometry/local messages)
+    - the joy topic is absent from the bag (no label record)
+    - the map fails to load (including the origin-yaw refusal or a failed four-corner test)
+    - DDS stall - lidar/scan_filtered count below 0.8 x drive duration x 8 Hz
