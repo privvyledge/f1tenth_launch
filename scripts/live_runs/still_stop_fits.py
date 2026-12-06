@@ -130,7 +130,7 @@ def wrap_deg(a):
 
 # -------------------------------------------------------------------- bag ---
 def read_bag(bag, ns, scan_topic, odom_topic='odometry/local', joy_topic=None):
-    """odometry (t, x, y, yaw, |v_xy|, w), [(t, LaserScan)], joy [(stamp, recv, buttons)],
+    """odometry (t, x, y, yaw, v, w), [(t, LaserScan)], joy [(stamp, recv, buttons)],
     and a summary (duration, counts) for the fault checks."""
     import rosbag2_py
     from rclpy.serialization import deserialize_message
@@ -163,8 +163,7 @@ def read_bag(bag, ns, scan_topic, odom_topic='odometry/local', joy_topic=None):
                 s = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
                 tw = m.twist.twist
                 odom.append((s, m.pose.pose.position.x, m.pose.pose.position.y,
-                             yaw_q(m.pose.pose.orientation), math.hypot(tw.linear.x, tw.linear.y),
-                             tw.angular.z))
+                             yaw_q(m.pose.pose.orientation), tw.linear.x, tw.angular.z))
             elif topic == scan_t:
                 m = deserialize_message(data, LaserScan)
                 scans.append((m.header.stamp.sec + m.header.stamp.nanosec * 1e-9, m))
