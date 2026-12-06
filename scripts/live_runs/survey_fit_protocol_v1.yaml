@@ -18,9 +18,9 @@ spec: {file: MATH_SPEC.md, version: v1.18, sha256: 1ab10311d9eeeef8fbede527e39b4
 # (a) The scan-matching code. The tool checks both file shas at start-up.
 code:
   repository: f1tenth_launch
-  commit: 06212190a3bdb70dcd673382eb8c951e8cb0ec5d
+  commit: 3c2cd0d35e41afa06c5fdacccd397d25281bc8c2
   heading_from_scan_sha256: 3501ca2800c8be5c80565753ab9c7ada9ab68c167e4d433fe60d066a474a7e21
-  still_stop_fits_sha256: ff3b8535f36e3cfe6ae9d5608791797c8ecc2b8372144437bad240c512e7697b
+  still_stop_fits_sha256: 78df237c59f2dec6dec1202ce31cef966d02ec97845368fb8a645cdaa488e492
 
 # The map: the one f1tenth_launch builds from its next mapping drive (B3), the map lab
 # day A runs on. Filled in after B3 and BEFORE attempt 1's drive (the protocol's sha is
@@ -50,8 +50,11 @@ settings:
   scan_topic: lidar/scan_filtered
   odom_topic: odometry/local
   joy_topic: joy
-  # A still window: planar speed hypot(vx, vy) < still_v and |yaw rate| < still_w on
-  # odometry/local for >= min_still s,
+  # A still window: |forward speed vx| < still_v and |yaw rate| < still_w on
+  # odometry/local for >= min_still s (vx, not hypot(vx, vy): parked, the EKF's vx and vy
+  # each read 0.005-0.019 m/s, and their hypot crosses 0.02 in 2.3 % of samples, which
+  # cut the calibration bag's 18 parked fits to 1; a sideways shove is not expected when
+  # the car is rolled along its wheels),
   # trim s dropped at each end (so >= 3 s remain). A still stretch is also cut at every
   # button press, so pressing START or END while the car is stopped loses nothing; with
   # this cut no window can straddle a placement's START or END.
