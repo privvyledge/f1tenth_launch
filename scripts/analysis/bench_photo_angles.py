@@ -163,6 +163,11 @@ def measure(path, ranges, args):
     bgr = cv2.imread(path)
     if bgr is None:
         raise ValueError('unreadable image')
+    return measure_bgr(bgr, ranges, args, os.path.basename(path))
+
+
+def measure_bgr(bgr, ranges, args, debug_name=None):
+    """measure() on an image already in memory; debug_name names its overlay."""
     small, mask, scale = colour_mask(bgr, ranges, args.max_side)
     strips, labels = find_strips(mask, args.min_aspect, args.min_len_frac)
     if len(strips) < 3:
@@ -179,12 +184,16 @@ def measure(path, ranges, args):
         'left_deg': left['angle'] - chassis['angle'],
         'right_deg': right['angle'] - chassis['angle'],
         'chassis_img_deg': chassis['angle'],
+        # The chassis strip sits behind the front wheels, so with the front at the
+        # top it is lower in the frame. False means the picture is upside down,
+        # which swaps the wheel labels and is otherwise invisible.
+        'chassis_behind': chassis['cy'] > max(left['cy'], right['cy']),
         'len_px': ' '.join(f'{s["length"] / scale:.0f}' for s in (left, chassis, right)),
         'aspect': ' '.join(f'{s["length"] / s["width"]:.1f}' for s in (left, chassis, right)),
     }
-    if args.debug_dir:
+    if args.debug_dir and debug_name:
         draw_overlay(small, labels, (left, chassis, right), out,
-                     os.path.join(args.debug_dir, os.path.basename(path)))
+                     os.path.join(args.debug_dir, debug_name))
     return out
 
 
@@ -285,6 +294,9 @@ def main():
                      'len_px': m['len_px'], 'aspect': m['aspect']})
         print(f'{p}  servo {s:.4f}  FL {m["left_deg"]:+7.2f}  FR {m["right_deg"]:+7.2f}  '
               f'(frame {m["chassis_img_deg"]:+.1f})')
+        if not m['chassis_behind']:
+            print(f'{p}: WARNING chassis strip is above the wheels -- photo upside down? '
+                  'Wheel labels would be swapped', file=sys.stderr)
 
     with open(args.out, 'w', newline='') as fh:
         w = csv.DictWriter(fh, fieldnames=['photo', 'servo', 'fl_deg', 'fr_deg',

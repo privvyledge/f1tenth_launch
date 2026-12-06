@@ -86,7 +86,7 @@ cmd_launch() {
       use_f1tenth_namespace:=True \
       f1tenth_namespace:="$NS" \
       use_gpu:="$USE_GPU" \
-      launch_vehicle:=True \
+      launch_vehicle:="${LAUNCH_VEHICLE:-True}" \
       launch_sensors:=True \
       launch_tfs:=True \
       launch_joystick:=True \
