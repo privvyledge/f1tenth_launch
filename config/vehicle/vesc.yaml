@@ -87,8 +87,12 @@
     # odometry covariance diagonals: [x, y, z, roll, pitch, yaw]
     # z/roll/pitch set to 1e9 (unobservable on a ground vehicle)
     odom_pose_covariance_diagonal: [0.05, 0.05, 1.0e9, 1.0e9, 1.0e9, 0.1]
-    # vy set to 0.1 (lateral velocity inferred, not directly measured)
-    odom_twist_covariance_diagonal: [0.01, 0.1, 1.0e9, 1.0e9, 1.0e9, 0.05]
+    # vy is always published as 0: base_link is the rear axle, where a car that does not
+    # slide has no lateral velocity, so it acts as the non-holonomic constraint. 0.01
+    # (std 0.1 m/s), was 0.1. Measured against VSLAM on a driven bag: lateral speed std
+    # 0.009 m/s on straights, p95 |vy| 0.05 m/s overall. vx 0.01 is a placeholder; its
+    # error is a speed-dependent bias, not zero-mean noise.
+    odom_twist_covariance_diagonal: [0.01, 0.01, 1.0e9, 1.0e9, 1.0e9, 0.05]
 
     # USB polling rate, i.e IMU and odometry update rate
     poll_rate: 50.0  # default: 50.0
