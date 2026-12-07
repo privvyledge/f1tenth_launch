@@ -174,6 +174,9 @@ def launch_setup(context, *args, **kwargs):
 
     camera_launch_delay = LaunchConfiguration('camera_launch_delay', default='6.0')
     laserscan_launch_delay = LaunchConfiguration('laserscan_launch_delay', default='2.0')
+    localization_launch_delay = LaunchConfiguration('localization_launch_delay', default='10.0')
+    mapping_launch_delay = LaunchConfiguration('mapping_launch_delay', default='15.0')
+    navigation_launch_delay = LaunchConfiguration('navigation_launch_delay', default='15.0')
 
     # Setup Remappings/renamings
     # Map fully qualified names to relative ones so the node's namespace can be prepended.
@@ -629,6 +632,18 @@ def launch_setup(context, *args, **kwargs):
                         'Used to avoid USB bandwidth limitations, '
                         'especially startup current draw caused by booting multiple USB devices simultaneously.')
 
+    localization_launch_delay_la = DeclareLaunchArgument(
+            'localization_launch_delay', default_value=localization_launch_delay,
+            description='Seconds after launch before the localization stack starts, '
+                        'to let the TF tree settle. The AMCL/ekf_map seed fires '
+                        'initialpose_seed_delay seconds after this.')
+    mapping_launch_delay_la = DeclareLaunchArgument(
+            'mapping_launch_delay', default_value=mapping_launch_delay,
+            description='Seconds after launch before mapping starts (slam:=True only).')
+    navigation_launch_delay_la = DeclareLaunchArgument(
+            'navigation_launch_delay', default_value=navigation_launch_delay,
+            description='Seconds after launch before Nav2 starts.')
+
     # Add launch arguments to a list
     launch_args = [
         stdout_linebuf_envvar,
@@ -690,6 +705,7 @@ def launch_setup(context, *args, **kwargs):
         realsense_emitter_enabled_la, realsense_emitter_on_off_la, launch_realsense_splitter_node_la,
         realsense_qos_la,
         camera_launch_delay_la, laserscan_launch_delay_la,
+        localization_launch_delay_la, mapping_launch_delay_la, navigation_launch_delay_la,
         gravitational_acceleration_la,
     ]
 
@@ -916,7 +932,7 @@ def launch_setup(context, *args, **kwargs):
     )
 
     localization_launch = TimerAction(
-            period=10.0,
+            period=float(localization_launch_delay.perform(context)),
             actions=[
                 GroupAction(
                         [
@@ -1013,7 +1029,7 @@ def launch_setup(context, *args, **kwargs):
     )
 
     mapping_launch = TimerAction(
-            period=15.0,
+            period=float(mapping_launch_delay.perform(context)),
             actions=[
                 GroupAction(
                         actions=[
@@ -1088,7 +1104,7 @@ def launch_setup(context, *args, **kwargs):
     )
 
     nav2_navigation_launch = TimerAction(
-            period=15.0,
+            period=float(navigation_launch_delay.perform(context)),
             actions=[
                 GroupAction(
                         actions=[
