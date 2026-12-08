@@ -239,6 +239,54 @@ transport delay to known relay hops. This says the remainder is not in the motor
 command path. A deliberate step input (Stage 4b) would settle it on every bag
 rather than on the two that happened to have sharp enough transients.
 
+**Read that < 20 ms carefully: it is command → `state.speed`, i.e. command →
+the VESC's speed *estimate*, not command → wheel.** The 2026-12-05 wheels-up
+bags below show the two differ, and by how much depends on the Speed Tracker Ki.
+
+## Speed path timing, wheels up — 2026-12-05 bags
+
+`scripts/analysis/speed_step_lag.py` on the A2a/A3 bags (`20261205/wheelsup_erpm_*`,
+`ramp_*`; car on blocks, so the load is the wheels only). The tachometer is the
+reference because it is correct at every speed; `state.speed` is the speed-tracker
+PLL that the VESC speed loop closes on and that `vesc_odom` divides by the gain.
+
+| Speed Tracker Ki | cmd → first tach count | estimate lag behind wheel, from-rest steps ≥ 1200 ERPM | wheel overshoot, from-rest steps ≥ 1200 ERPM |
+|---|---|---|---|
+| 30000 (stock; `wheelsup_erpm_1`, `_hallx3`) | 28–47 ms | **35–55 ms** | 20–35 % |
+| **10000 (on the car since 12-05 19:33)** | 26–47 ms | **90–120 ms** | **140–176 %** |
+| 3000 | 31–44 ms | 130–155 ms | 410–477 % |
+| 100000 | 22–49 ms | 10 ms | 46–233 %, slow, hunting |
+
+On the 2.5 m/s² ramp at Ki 10000 (`ramp_ki10k`, 20.6 s above 1200 ERPM),
+`state.speed` follows the **command** with 40 ms lag (rms 57 ERPM) and trails the
+**wheel** by 95 ms (rms 264 ERPM). So the lag is not just a step artifact.
+
+- **Transport delay, command → wheel moves: ~20–45 ms**, independent of Ki. It
+  includes up to 20 ms of `sensors/core` poll quantisation and the time to the
+  first hall edge, so it is an upper bound.
+- **The loop tracks its estimate well and the wheel badly.** A lagging
+  estimate makes the loop keep pushing after the wheel has arrived. At 3000
+  ERPM on Ki 10000, the raw counts show the wheel at ~8000 ERPM 126 ms in, while
+  `state.speed` read 2135; it settles by ~250 ms.
+- **Overshoot depends on the smoothing.** These figures use a centred 60 ms
+  tachometer window. The 12-05 lab notes' "+73–89 %" for Ki 10000 used a
+  smoother measure. Both say the same thing about Ki.
+- **`vesc_odom` inherits the lag.** Since 12-05, its twist trails the wheel by
+  ~100 ms in transients, against ~45 ms on the stock Ki. This changes what
+  `ekf_odom` fuses. That is allowed before B3, and B3 has not run. A trailing
+  0.2 s `tach_speed_window` would also lag ~100 ms, but without the low-speed bias.
+- **Wheels up bounds the floor case; it does not measure it.** With the car's
+  mass, acceleration is slower, and both the estimate lag and the overshoot
+  should shrink. The B2 floor ramp, and the runbook A2d throttle steps, settle
+  that. The transport delay should carry over.
+
+**Steering-lag fit and the 3.2 rad/s limiter.** `fit_actuators.py` fits steering
+lag from `commands/servo/position`, and `ackermann_to_vesc` publishes that
+*after* its `max_steering_rate` clamp. So the 60 ms + 40 ms above is servo,
+linkage and vehicle response, and the limiter is not inside it. The limiter
+still shapes what the servo receives, so an MPC model built from `drive` must
+add it separately while it is on.
+
 ## `mapping_drive_145639` — the car never moved
 
 The script refused this bag, and re-running it with the quality thresholds set
