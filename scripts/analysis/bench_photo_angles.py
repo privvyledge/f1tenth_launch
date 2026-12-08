@@ -159,6 +159,179 @@ def find_strips(mask, min_aspect, min_len_frac):
     return cands[:3], labels
 
 
+def parse_roi(s):
+    """'x0,y0,x1,y1' as fractions of the frame width/height -> tuple of floats."""
+    v = tuple(float(x) for x in s.split(','))
+    if len(v) != 4 or not (0 <= v[0] < v[2] <= 1 and 0 <= v[1] < v[3] <= 1):
+        raise argparse.ArgumentTypeError(f'ROI {s!r}: need x0,y0,x1,y1 fractions, x0<x1, y0<y1')
+    return v
+
+
+def _axis_angle(u):
+    """Direction vector (x, y) in image coordinates -> degrees from image-up, CCW +,
+    folded into (-90, 90], the convention strip_axis uses."""
+    ang = math.degrees(math.atan2(-u[0], -u[1]))
+    if ang > 90:
+        ang -= 180
+    elif ang <= -90:
+        ang += 180
+    return ang
+
+
+def edge_axis(mask, edge_tol_deg=20.0, min_side_pts=30):
+    """Direction of a tape strip from its two long edges.
+
+    Returns (angle_deg, length_px, width_px, rms_px, segments). The principal
+    axis of the pixels is biased when a strip is cut off obliquely -- by the
+    frame edge, a region-of-interest border or a zip tie across it -- and the
+    bias changes with the strip's angle. The long edges are not affected by
+    where the strip ends, so they are fitted instead: boundary pixels whose
+    gradient is near-normal to the rough axis, split into the two sides, one
+    robust line per side, and the mean direction of the two. Pieces of one
+    strip separated by gaps share both edge lines, so a strip cut into several
+    pieces is fitted as one.
+    """
+    m = (mask > 0).astype(np.uint8)
+    ys, xs = np.nonzero(m)
+    if len(xs) < 300:
+        raise ValueError(f'only {len(xs)} tape pixels in the region')
+    ang, _, _, cx, cy = strip_axis(ys, xs)
+    h, w = m.shape
+    boundary = (m > 0) & (cv2.erode(m, np.ones((3, 3), np.uint8)) == 0)
+    boundary[:3, :] = boundary[-3:, :] = False
+    boundary[:, :3] = boundary[:, -3:] = False
+    by, bx = np.nonzero(boundary)
+    g = cv2.GaussianBlur(m.astype(np.float32), (5, 5), 0)
+    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3)[by, bx]
+    gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)[by, bx]
+    gn = np.hypot(gx, gy)
+    keep = gn > 1e-6
+    bx, by, gx, gy, gn = bx[keep], by[keep], gx[keep], gy[keep], gn[keep]
+    pts = np.column_stack([bx, by]).astype(np.float64)
+    a = math.radians(ang)
+    u = np.array([-math.sin(a), -math.cos(a)])
+    cos_tol = math.cos(math.radians(edge_tol_deg))
+    for _ in range(3):
+        nrm = np.array([-u[1], u[0]])
+        along_normal = np.abs((gx * nrm[0] + gy * nrm[1]) / gn) > cos_tol
+        d = (pts - [cx, cy]) @ nrm
+        dirs, offs, res_all = [], [], []
+        for side in (d < 0, d > 0):
+            sel = along_normal & side
+            p = pts[sel]
+            if len(p) < min_side_pts:
+                raise ValueError(f'one long edge has only {len(p)} usable pixels')
+            for _ in range(2):  # robust refit: drop points far off the line
+                vx, vy, x0, y0 = cv2.fitLine(p.astype(np.float32), cv2.DIST_HUBER,
+                                             0, 0.01, 0.01).ravel()
+                r = (p[:, 0] - x0) * vy - (p[:, 1] - y0) * vx
+                mad = np.median(np.abs(r - np.median(r))) * 1.4826 + 0.5
+                ok = np.abs(r) < 3 * mad
+                if ok.all() or ok.sum() < min_side_pts:
+                    break
+                p = p[ok]
+            v = np.array([vx, vy], np.float64)
+            if v @ u < 0:
+                v = -v
+            dirs.append(v)
+            offs.append(np.array([x0, y0], np.float64))
+            res_all.append(r[np.abs(r) < 3 * mad])
+        u = dirs[0] + dirs[1]
+        u /= np.linalg.norm(u)
+    nrm = np.array([-u[1], u[0]])
+    width = abs((offs[1] - offs[0]) @ nrm)
+    along = np.column_stack([xs, ys]) @ u
+    length = float(along.max() - along.min())
+    rms = float(np.sqrt(np.mean(np.concatenate(res_all) ** 2)))
+    n_seg = cv2.connectedComponents(m)[0] - 1
+    return _axis_angle(u), length, width, rms, n_seg
+
+
+def roi_box(roi, w, h):
+    x0, y0, x1, y1 = roi
+    return int(x0 * w), int(y0 * h), int(math.ceil(x1 * w)), int(math.ceil(y1 * h))
+
+
+def roi_mask(bgr, roi, ranges, keep_frac=0.15):
+    """Colour mask of one region at full resolution, small specks removed.
+
+    Components smaller than keep_frac of the largest are dropped, so a sliver
+    of tape seen edge-on does not pull the edge fit.
+    """
+    x0, y0, x1, y1 = roi_box(roi, bgr.shape[1], bgr.shape[0])
+    hsv = cv2.cvtColor(bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    mask = np.zeros(hsv.shape[:2], np.uint8)
+    for lo, hi in ranges:
+        mask |= cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    if n > 1:
+        big = st[1:, cv2.CC_STAT_AREA].max()
+        drop = [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] < keep_frac * big]
+        mask[np.isin(lab, drop)] = 0
+    return mask, (x0, y0)
+
+
+def measure_fixed(bgr, ranges, args, debug_name=None):
+    """Wheel angles for a camera that does not move: each strip is found in its
+    own region (--roi-left/--roi-right) and measured against image-up.
+
+    A fixed camera makes the per-wheel mounting offset and the camera's roll
+    one constant per wheel, which cancels in everything the sweep reports, so
+    no reference strip is needed. --roi-ref, if given, measures one anyway as
+    a check that the camera did not move: its angle is reported as
+    chassis_img_deg and should stay constant.
+    """
+    out, fits = {}, {}
+    for key, roi in (('left', args.roi_left), ('right', args.roi_right),
+                     ('ref', getattr(args, 'roi_ref', None))):
+        if roi is None:
+            continue
+        mask, org = roi_mask(bgr, roi, ranges)
+        try:
+            fits[key] = edge_axis(mask) + (org, mask)
+        except ValueError as e:
+            raise ValueError(f'{key} strip: {e}')
+    out['left_deg'] = fits['left'][0]
+    out['right_deg'] = fits['right'][0]
+    out['chassis_img_deg'] = fits['ref'][0] if 'ref' in fits else 0.0
+    out['chassis_behind'] = True  # not checkable without a chassis strip
+    names = [k for k in ('left', 'ref', 'right') if k in fits]
+    out['len_px'] = ' '.join(f'{fits[k][1]:.0f}' for k in names)
+    out['aspect'] = ' '.join(f'{fits[k][1] / max(fits[k][2], 1e-6):.1f}' for k in names)
+    out['edge_rms_px'] = ' '.join(f'{fits[k][3]:.2f}' for k in names)
+    if getattr(args, 'debug_dir', None) and debug_name:
+        draw_fixed_overlay(bgr, fits, out, os.path.join(args.debug_dir, debug_name))
+    return out
+
+
+def draw_fixed_overlay(bgr, fits, out, dst, max_side=1600):
+    vis = bgr.copy()
+    colours = {'left': (0, 0, 255), 'right': (255, 0, 0), 'ref': (0, 255, 255)}
+    for key, (ang, length, width, rms, nseg, (x0, y0), mask) in fits.items():
+        col = colours[key]
+        sub = vis[y0:y0 + mask.shape[0], x0:x0 + mask.shape[1]]
+        sub[mask > 0] = (0.5 * sub[mask > 0] + 0.5 * np.array(col)).astype(np.uint8)
+        cv2.rectangle(vis, (x0, y0), (x0 + mask.shape[1], y0 + mask.shape[0]), col, 3)
+        ys, xs = np.nonzero(mask)
+        cx, cy = xs.mean() + x0, ys.mean() + y0
+        a = math.radians(ang)
+        dx, dy = -math.sin(a), -math.cos(a)
+        p0 = (int(cx - dx * length / 2), int(cy - dy * length / 2))
+        p1 = (int(cx + dx * length / 2), int(cy + dy * length / 2))
+        cv2.line(vis, p0, p1, col, 3)
+        cv2.putText(vis, f'{key} {ang:+.2f} rms {rms:.1f}px', (x0 + 6, y0 + 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.2, col, 3)
+    cv2.putText(vis, f'L {out["left_deg"]:+.2f}  R {out["right_deg"]:+.2f} deg vs image-up',
+                (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (255, 255, 255), 4)
+    s = max_side / max(vis.shape[:2])
+    if s < 1:
+        vis = cv2.resize(vis, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    cv2.imwrite(dst, vis)
+
+
 def measure(path, ranges, args):
     bgr = cv2.imread(path)
     if bgr is None:
@@ -168,6 +341,8 @@ def measure(path, ranges, args):
 
 def measure_bgr(bgr, ranges, args, debug_name=None):
     """measure() on an image already in memory; debug_name names its overlay."""
+    if getattr(args, 'roi_left', None) and getattr(args, 'roi_right', None):
+        return measure_fixed(bgr, ranges, args, debug_name)
     small, mask, scale = colour_mask(bgr, ranges, args.max_side)
     strips, labels = find_strips(mask, args.min_aspect, args.min_len_frac)
     if len(strips) < 3:
@@ -215,6 +390,19 @@ def draw_overlay(img, labels, strips, out, dst):
     cv2.imwrite(dst, vis)
 
 
+def add_roi_args(ap):
+    g = ap.add_argument_group(
+        'fixed camera', 'For a camera that does not move between shots (a video on a '
+        'stand): measure each wheel strip inside its own region, against image-up, '
+        'from its two long edges. Regions are x0,y0,x1,y1 as fractions of the frame '
+        '(after any rotation), e.g. 0.45,0.6,0.62,1.0. Both --roi-left and --roi-right '
+        'switch this mode on; no chassis strip is needed.')
+    g.add_argument('--roi-left', type=parse_roi, help="region holding the car's LEFT front wheel strip")
+    g.add_argument('--roi-right', type=parse_roi, help="region holding the car's RIGHT front wheel strip")
+    g.add_argument('--roi-ref', type=parse_roi,
+                   help='optional fixed reference strip; its angle checks that the camera did not move')
+
+
 def servo_values(args, photos):
     if args.map:
         with open(args.map) as fh:
@@ -257,7 +445,10 @@ def main():
     ap.add_argument('--min-len-frac', type=float, default=0.06,
                     help='shortest strip, as a fraction of the long image side')
     ap.add_argument('--max-frame-rot', type=float, default=30.0)
+    add_roi_args(ap)
     args = ap.parse_args()
+    if bool(args.roi_left) != bool(args.roi_right):
+        sys.exit('--roi-left and --roi-right go together')
 
     ranges = ([(tuple(args.hsv[:3]), tuple(args.hsv[3:]))] if args.hsv
               else PRESETS[args.colour])
@@ -269,6 +460,14 @@ def main():
         if not args.debug_dir:
             sys.exit('--tune needs --debug-dir')
         for p in photos:
+            if args.roi_left:
+                img = cv2.imread(os.path.join(args.photo_dir, p))
+                for key in ('roi_left', 'roi_right', 'roi_ref'):
+                    if getattr(args, key):
+                        mask, _ = roi_mask(img, getattr(args, key), ranges)
+                        cv2.imwrite(os.path.join(args.debug_dir, f'mask_{key}_' + p), mask)
+                print(f'{p}: region masks written')
+                continue
             _, mask, _ = colour_mask(cv2.imread(os.path.join(args.photo_dir, p)),
                                      ranges, args.max_side)
             strips, _ = find_strips(mask, args.min_aspect, args.min_len_frac)
@@ -291,7 +490,8 @@ def main():
         rows.append({'photo': p, 'servo': f'{s:.4f}',
                      'fl_deg': f'{m["left_deg"]:+.3f}', 'fr_deg': f'{m["right_deg"]:+.3f}',
                      'chassis_img_deg': f'{m["chassis_img_deg"]:+.3f}',
-                     'len_px': m['len_px'], 'aspect': m['aspect']})
+                     'len_px': m['len_px'], 'aspect': m['aspect'],
+                     'edge_rms_px': m.get('edge_rms_px', '')})
         print(f'{p}  servo {s:.4f}  FL {m["left_deg"]:+7.2f}  FR {m["right_deg"]:+7.2f}  '
               f'(frame {m["chassis_img_deg"]:+.1f})')
         if not m['chassis_behind']:
@@ -300,7 +500,8 @@ def main():
 
     with open(args.out, 'w', newline='') as fh:
         w = csv.DictWriter(fh, fieldnames=['photo', 'servo', 'fl_deg', 'fr_deg',
-                                           'chassis_img_deg', 'len_px', 'aspect'])
+                                           'chassis_img_deg', 'len_px', 'aspect',
+                                           'edge_rms_px'])
         w.writeheader()
         w.writerows(rows)
     print(f'\n{len(rows)} photos measured, {failed} failed -> {args.out}')

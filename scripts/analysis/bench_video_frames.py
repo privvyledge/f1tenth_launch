@@ -65,7 +65,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bench_photo_angles import PRESETS, measure_bgr  # noqa: E402
+from bench_photo_angles import PRESETS, add_roi_args, measure_bgr  # noqa: E402
 
 
 def probe(video):
@@ -222,19 +222,29 @@ def main():
     ap.add_argument('--end-guard', type=float, default=0.3,
                     help='seconds before the next command excluded from the hold statistics')
     ap.add_argument('--colour', default='blue', choices=sorted(PRESETS))
+    ap.add_argument('--hsv', nargs=6, type=int, metavar=('HLO', 'SLO', 'VLO', 'HHI', 'SHI', 'VHI'),
+                    help='custom HSV range instead of --colour (pale, glare-lit tape needs a '
+                    'lower saturation floor: the 2026-12-05 video needs 100 30 110 125 255 255)')
     ap.add_argument('--min-aspect', type=float, default=5.0,
                     help='the 2026-12-05 floor reference strip needs 3.0 (aspect 3.2-4.7)')
     ap.add_argument('--min-len-frac', type=float, default=0.06)
     ap.add_argument('--max-frame-rot', type=float, default=30.0)
+    add_roi_args(ap)
     args = ap.parse_args()
+    if bool(args.roi_left) != bool(args.roi_right):
+        sys.exit('--roi-left and --roi-right go together')
+    fixed = bool(args.roi_left)
 
     os.makedirs(args.out, exist_ok=True)
-    ranges = PRESETS[args.colour]
+    ranges = ([(tuple(args.hsv[:3]), tuple(args.hsv[3:]))] if args.hsv
+              else PRESETS[args.colour])
     w, h, dur, created = probe(args.video)
     print(f'video {w}x{h} (as displayed), {dur:.1f} s')
     m_args = SimpleNamespace(max_side=args.sync_side, min_aspect=args.min_aspect,
                              min_len_frac=args.min_len_frac,
-                             max_frame_rot=args.max_frame_rot, debug_dir=args.out)
+                             max_frame_rot=args.max_frame_rot, debug_dir=args.out,
+                             roi_left=args.roi_left, roi_right=args.roi_right,
+                             roi_ref=args.roi_ref)
 
     if args.preview is not None:
         img = rotate(grab(args.video, args.preview), args.rotate)
@@ -243,8 +253,12 @@ def main():
         try:
             m = measure_bgr(img, ranges, m_args, 'overlay_' + name)
             print(f'FL {m["left_deg"]:+.2f}  FR {m["right_deg"]:+.2f}  '
-                  f'chassis {m["chassis_img_deg"]:+.1f} deg from image-up')
-            if not m['chassis_behind']:
+                  f'{"ref" if fixed else "chassis"} {m["chassis_img_deg"]:+.1f} deg from image-up'
+                  + (f'  edge rms {m["edge_rms_px"]} px' if fixed else ''))
+            if fixed:
+                print('fixed camera: check in the overlay that the red box holds the LEFT '
+                      'wheel strip and the car front is at the top')
+            elif not m['chassis_behind']:
                 print(f'UPSIDE DOWN: the chassis strip is above the wheels; '
                       f'use --rotate {(args.rotate + 180) % 360}')
         except ValueError as e:
@@ -279,7 +293,7 @@ def main():
     if len(samples) < 50:
         sys.exit(f'only {len(samples)} measurable frames ({n_fail} failed); '
                  'check --rotate and --colour with --preview')
-    if n_upside > len(samples) / 2:
+    if not fixed and n_upside > len(samples) / 2:
         sys.exit(f'{n_upside} of {len(samples)} frames have the chassis strip above the '
                  f'wheels, i.e. upside down (wheel labels swapped); use '
                  f'--rotate {(args.rotate + 180) % 360}')
