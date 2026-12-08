@@ -56,6 +56,7 @@ import datetime as dt
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -102,7 +103,11 @@ def parse_time(s):
         return float(s)
     except ValueError:
         pass
-    t = dt.datetime.fromisoformat(s.strip().replace('Z', '+00:00'))
+    s = s.strip().replace('Z', '+00:00')
+    # iPhone QuickTime tags write the offset as -0500; Python 3.10's
+    # fromisoformat only accepts -05:00.
+    s = re.sub(r'([+-]\d{2})(\d{2})$', r'\1:\2', s)
+    t = dt.datetime.fromisoformat(s)
     if t.tzinfo is None:
         sys.exit(f'time {s!r} has no UTC offset; add one, e.g. -05:00')
     return t.timestamp()
