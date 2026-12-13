@@ -97,7 +97,7 @@ def launch_setup(context, *args, **kwargs):
     launch_ekf_map = LaunchConfiguration('launch_ekf_map', default=False)
     launch_particle_filter = LaunchConfiguration('launch_particle_filter', default=False)
     particle_filter_config = LaunchConfiguration('particle_filter_config', default=particle_filter_config_file)
-    odom_frequency = LaunchConfiguration('odom_frequency', default=30.0)  # 50.0
+    odom_frequency = LaunchConfiguration('odom_frequency', default=60.0)  # matches the camera / VSLAM rate
     map_frequency = LaunchConfiguration('map_frequency', default=10.0)
     launch_rtabmap_localizer = LaunchConfiguration('launch_rtabmap_localizer', default=False)
     rtabmap_database_file = LaunchConfiguration('rtabmap_database_file', default=rtabmap_database_file_path)
