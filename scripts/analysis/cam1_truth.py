@@ -28,6 +28,10 @@ Reversing flips the travel direction by 180 deg, so ``--odom-bag`` is required:
 any window in which ``odometry/local`` is not moving forward gets no heading.
 ``--assume-forward`` skips that check for a drive known to have no reversing.
 
+cam1 frames are stamped when they are published, not when they are taken.
+``--stamp-lag`` is that delay in seconds (stamp minus capture time, positive);
+it is subtracted from every stamp before anything is matched to the bag.
+
 The output point is the centroid: score with ``--truth-offset 0.1265``.
 """
 
@@ -119,14 +123,18 @@ def main():
                     help='half-width of the heading/curvature fit window, s')
     ap.add_argument('--min-speed', type=float, default=0.2, help='m/s, for a heading')
     ap.add_argument('--max-curvature', type=float, default=0.05, help='1/m, for a heading')
+    ap.add_argument('--stamp-lag', type=float, default=0.0,
+                    help='cam1 stamp minus true capture time, s (subtracted from the stamps)')
     args = ap.parse_args()
+    if not 0.0 <= args.stamp_lag < 1.0:
+        ap.error('--stamp-lag is in seconds and must be in [0, 1)')
     if not args.odom_bag and not args.assume_forward:
         ap.error('--odom-bag is required to mask reversing (or pass --assume-forward)')
 
     reg = yaml.safe_load(open(args.registration))
     th, tx, ty = float(reg['theta_rad']), float(reg['tx']), float(reg['ty'])
     cam = load_cam(args.cam_csv)
-    t = cam[:, 0]
+    t = cam[:, 0] - args.stamp_lag
     c, s = math.cos(th), math.sin(th)
     x = c * cam[:, 1] - s * cam[:, 2] + tx
     y = s * cam[:, 1] + c * cam[:, 2] + ty
@@ -150,6 +158,8 @@ def main():
     span = t[-1] - t[0]
     print(f'{len(t)} cam1 samples over {span:.1f} s ({len(t) / max(span, 1e-9):.1f} Hz), '
           f'{int(ok.sum())} with a heading ({100 * ok.mean():.0f} %)')
+    print(f'stamps moved {1000 * args.stamp_lag:.0f} ms earlier for the camera delay'
+          if args.stamp_lag else 'WARNING: no --stamp-lag, positions carry the full camera delay')
     print(f'survey -> map: {math.degrees(th):+.2f} deg, ({tx:+.4f}, {ty:+.4f}) m, '
           f'registration rms {1000 * float(reg.get("rms_m", math.nan)):.0f} mm '
           f'over {reg.get("stickers", "?")} stickers')

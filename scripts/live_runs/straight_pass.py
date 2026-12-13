@@ -115,6 +115,8 @@ def main():
     ap.add_argument('--arm-hold', type=float, default=1.0,
                     help='seconds of continuous deadman hold before a pass starts')
     ap.add_argument('--max-speed', type=float, default=1.5, help='refuse faster passes')
+    ap.add_argument('--max-steer', type=float, default=0.314,
+                    help='refuse larger steering angles, rad (hard limit 0.40; left only beyond 0.314)')
     ap.add_argument('--rate', type=float, default=40.0)
     ap.add_argument('--log', required=True)
     ap.add_argument('--label', default='pass')
@@ -125,8 +127,8 @@ def main():
         sys.exit(f'speeds must be in (0, {args.max_speed}] m/s')
     steer = (args.servo - CFG_OFFSET) / CFG_GAIN if args.servo is not None else args.steer
     servo = CFG_GAIN * steer + CFG_OFFSET
-    if abs(steer) > 0.314:
-        sys.exit(f'steering {steer:+.4f} rad is outside +-0.314')
+    if abs(steer) > 0.314 and not 0 < steer <= min(args.max_steer, 0.40):
+        sys.exit(f'steering {steer:+.4f} rad is outside the allowed range')
 
     # SIGTERM (a kill from another shell) must still command zero on the way out.
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))

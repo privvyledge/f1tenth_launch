@@ -82,14 +82,20 @@ def net_len(t, xy, a, b):
 
 
 def read_tape(path):
-    """label,pass,metres rows -> {(label, pass): metres}; a header row is optional."""
+    """label,pass,metres rows -> {(label, pass): metres}; a header row is optional.
+
+    0 metres means the car did not move on that pass.
+    """
     out = {}
     with open(path) as fh:
         for row in csv.reader(fh):
             row = [c.strip() for c in row]
             if len(row) < 3 or not row[0] or row[0].startswith('#') or row[0] == 'label':
                 continue
-            out[(row[0], row[1])] = float(row[2])
+            metres = float(row[2])
+            if not (math.isfinite(metres) and metres >= 0):
+                sys.exit(f'{path}: tape reading {row[2]!r} for {row[0]},{row[1]} is not a distance')
+            out[(row[0], row[1])] = metres
     return out
 
 
@@ -268,7 +274,14 @@ def main():
             # whole pass, including the ramps, against the tape
             lo, hi = a0 - 0.5, b + 3.0
             seg = sel(t_c, disp, lo, hi)[1]
-            r['tape_cnt_m'] = float(seg[-1] - seg[0]) / tape[(meta['label'], meta['pass'])]
+            metres = tape[(meta['label'], meta['pass'])]
+            if metres > 0:
+                r['tape_cnt_m'] = float(seg[-1] - seg[0]) / metres
+            else:
+                # the car never moved: no distance to calibrate on, and any
+                # odometry "distance" in the window is noise
+                r['gain'] = r['cnt_m'] = r['s0'] = None
+                r['no_move'] = (cmd, float(seg[-1] - seg[0]))
         rows.append(r)
 
         def f(x, w, p):
@@ -294,6 +307,13 @@ def main():
     if tg:
         print(f'speed_to_erpm_gain vs tape:  median {statistics.median(tg):.0f} '
               f'(range {min(tg):.0f}-{max(tg):.0f}, n={len(tg)})')
+    still = [r for r in rows if 'no_move' in r]
+    if still:
+        print('passes taped at 0 m (did not move; left out of s0 and both gains):')
+        for r in still:
+            c, n = r['no_move']
+            print(f'  {r["label"]} {r["pass"]}: commanded {c:.0f} ERPM, tachometer {n:+.0f} counts'
+                  + ('   <-- the wheels turned: wheelspin, or a wrong tape row' if abs(n) > 12 else ''))
     rat = [(r['erpm_tach'], r['erpm_meas'] / r['erpm_tach']) for r in rows if r['erpm_tach']]
     if rat:
         print('VESC speed estimate vs tachometer (meas/tach) by speed:')
