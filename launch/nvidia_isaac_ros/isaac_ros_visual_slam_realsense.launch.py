@@ -255,6 +255,16 @@ def launch_setup(context, *args, **kwargs):
     # nobody asked for.
     load_map_folder_path = map_path_string if localize_on_startup_effective else ''
 
+    # The same gate applies to the relocalization hint itself. Even with an empty load
+    # path, every message on `initialpose` starts a relocalization attempt that fails
+    # ("Map folder '' does not exist", Error 4), and after the five startup seed
+    # publishes cuVSLAM has aborted with `free(): invalid pointer` (exit -6, measured
+    # 2026-12-16), taking visual_slam_container down with it. So VSLAM listens on
+    # `initialpose` only when it was asked to relocalize into a saved map; otherwise its
+    # hint input goes to a topic nothing publishes, and the seed still reaches AMCL and
+    # ekf_map unchanged.
+    initial_pose_topic = 'initialpose' if localize_on_startup_effective else 'visual_slam/initial_pose_unused'
+
     # if a transformError occurs, it's probably due to a low realsense tf_publish_rate
     visual_slam_node = ComposableNode(
             name='visual_slam_node',
@@ -312,7 +322,7 @@ def launch_setup(context, *args, **kwargs):
                         ('visual_slam/image_1', right_image_topic),
                         ('visual_slam/camera_info_1', camera_name_string + 'infra2/camera_info'),
                         ('visual_slam/imu', imu_topic),
-                        ('visual_slam/initial_pose', 'initialpose'),  # remap to RViz2 topic
+                        ('visual_slam/initial_pose', initial_pose_topic),  # RViz2 topic only when relocalizing
                         ('/tf', 'tf'),
                         ('/tf_static', 'tf_static')]
     )
