@@ -640,6 +640,22 @@ The resulting sensor assembly should be like the photos below:
 </ul></td>
 <td><ul>
 <li><p>Occurs when CPU utilization is at 100% which usually occurs if Rviz is running on the Jetson while running teleoperation with sensing and other nodes. Run Rviz on the remote PC instead.</p></li>
+<li><p>If the Jetson never comes back on the network until it is rebooted, see the next row: that is a WiFi lockout, not load.</p></li>
+</ul></td>
+</tr>
+<tr>
+<td><ul>
+<li><p>The Jetson drops off the WiFi and stays off until it is rebooted. SSH and RustDesk disconnect, but the Jetson, its sensors and any running nodes keep going.</p></li>
+</ul></td>
+<td><ul>
+<li><p>Cause: a WiFi re-authentication fails, for example when the router switches channel. NetworkManager then asks for the WiFi password again. A Jetson with no one logged in to its desktop has nothing to answer that request, so the connection is marked failed and never retried. WiFi and Bluetooth share one chip on the Jetson, so a controller connecting at the same moment may make this more likely.</p></li>
+<li><p>Check, after a reboot: <code>grep -E "4-Way Handshake failed|no-secrets" /var/log/syslog</code>. A match at the time of the disconnect confirms it.</p></li>
+<li><p>Fix: a watchdog that reconnects with the stored password once a minute, so an outage lasts about a minute and needs no reboot. Find the connection name with <code>nmcli -t -f NAME,TYPE c show</code>, then run, with that name in place of <code>&lt;connection name&gt;</code>:</p>
+<pre><code>echo '* * * * * root nmcli -t -f STATE g | grep -q "^connected" || { date; nmcli c up "&lt;connection name&gt;"; } &gt;&gt; /var/log/wifi_watchdog.log 2&gt;&amp;1' | sudo tee /etc/cron.d/wifi_watchdog</code></pre>
+<p>Each reconnect is logged in <code>/var/log/wifi_watchdog.log</code>. To undo: <code>sudo rm /etc/cron.d/wifi_watchdog</code>.</p></li>
+<li><p>Optional: keep the WiFi on 5 GHz, away from Bluetooth's 2.4 GHz band. Do this only if the 5 GHz signal is good everywhere the car drives (check with <code>iw dev &lt;wifi interface&gt; link</code>). This briefly drops the WiFi, so run it from the Jetson's own desktop:</p>
+<pre><code>sudo nmcli c modify "&lt;connection name&gt;" 802-11-wireless.band a &amp;&amp; sudo nmcli c up "&lt;connection name&gt;"</code></pre>
+<p>To undo: the same command with <code>""</code> in place of <code>a</code>.</p></li>
 </ul></td>
 </tr>
 </tbody>
