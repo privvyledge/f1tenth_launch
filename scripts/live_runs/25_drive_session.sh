@@ -102,7 +102,7 @@ cmd_launch() {
       publish_realsense_pointcloud:="${PUBLISH_REALSENSE_POINTCLOUD:-True}" \
       max_speed:="$max_speed" \
       max_steering:="$MAX_STEERING" \
-      vesc_poll_rate:="${VESC_POLL_RATE:-50.0}" \
+      vesc_poll_rate:="${VESC_POLL_RATE:-100.0}" \
       log_level:=warn \
       > "$STACK_LOG" 2>&1 < /dev/null &
   local pid=$!

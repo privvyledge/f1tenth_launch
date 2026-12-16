@@ -114,7 +114,7 @@ def launch_setup(context, *args, **kwargs):
     max_steering = LaunchConfiguration('max_steering', default=0.314)
     max_acceleration = LaunchConfiguration('max_acceleration', default=2.5)
     max_steering_rate = LaunchConfiguration('max_steering_rate', default=3.2)
-    vesc_poll_rate = LaunchConfiguration('vesc_poll_rate', default=200.0)
+    vesc_poll_rate = LaunchConfiguration('vesc_poll_rate', default=100.0)  # was 200, which bunches ~8 % of messages; 100 since 2026-12-16 (B1c)
     launch_ackermann_to_vesc_node = LaunchConfiguration('launch_ackermann_to_vesc_node', default='True')
     launch_vesc_to_odom_node = LaunchConfiguration('launch_vesc_to_odom_node', default='True')
     launch_throttle_interpolator_node = LaunchConfiguration('launch_throttle_interpolator_node', default='False')

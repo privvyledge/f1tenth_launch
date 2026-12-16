@@ -37,7 +37,7 @@ def generate_launch_description():
     max_acceleration = LaunchConfiguration('max_acceleration', default=2.5)
     max_steering_rate = LaunchConfiguration('max_steering_rate', default=3.2)
 
-    vesc_poll_rate = LaunchConfiguration('vesc_poll_rate', default=50.0)
+    vesc_poll_rate = LaunchConfiguration('vesc_poll_rate', default=100.0)  # 100 Hz since 2026-12-16 (B1c)
     vesc_imu_poll_rate = LaunchConfiguration('vesc_imu_poll_rate', default=100.0)
     use_imu_yaw_rate = LaunchConfiguration('use_imu_yaw_rate', default='False')
 
