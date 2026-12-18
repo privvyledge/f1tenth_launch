@@ -44,7 +44,7 @@ import sys
 import numpy as np
 
 CFG_GAIN_STEER = -1.1448   # steering_angle_to_servo_gain
-CFG_GAIN_SPEED = 3750.0    # speed_to_erpm_gain
+CFG_GAIN_SPEED = 3940.0    # speed_to_erpm_gain (3750 before 2026-12-18)
 
 
 # ------------------------------------------------------------- pure logic ----
@@ -298,11 +298,11 @@ def main():
     if s0s:
         sd = statistics.stdev(s0s) if len(s0s) > 1 else float('nan')
         print(f'zero-steer servo s0: mean {statistics.fmean(s0s):.4f}, sd {sd:.4f}, '
-              f'n={len(s0s)}  (configured 0.5600)')
+              f'n={len(s0s)}  (configured 0.545 since 2026-12-18, 0.56 before)')
     gains = [r['gain'] for r in rows if r['gain']]
     if gains:
         print(f'speed_to_erpm_gain vs VSLAM: median {statistics.median(gains):.0f} '
-              f'(range {min(gains):.0f}-{max(gains):.0f}, n={len(gains)}; configured 3750)')
+              f'(range {min(gains):.0f}-{max(gains):.0f}, n={len(gains)}; configured {CFG_GAIN_SPEED:.0f})')
     tg = [r['tape_cnt_m'] * 60.0 / args.cpr for r in rows if r.get('tape_cnt_m')]
     if tg:
         print(f'speed_to_erpm_gain vs tape:  median {statistics.median(tg):.0f} '
