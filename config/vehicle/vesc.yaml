@@ -7,11 +7,14 @@
     # ERPM-independent ground speed gives 3757.8 (mapping_drive_170025, R2 0.95)
     # and 4022 / 3830 (figure8_172338 from rf2o / VSLAM, R2 0.99) across six
     # bags spanning 3687-4022. 3750 sits at the low end of that spread, within
-    # ~7 % of the best-conditioned estimates, so it is left alone for now --
-    # unlike the steering gain below, this inherited value is corroborated
-    # rather than corrected. Worth revisiting from the Stage 4b ERPM staircase,
-    # which measures it deliberately rather than incidentally.
-    speed_to_erpm_gain: 3750.0 # 4614.0, 3850.0
+    # ~7 % of the best-conditioned estimates.
+    # Remeasured 2026-12-18 against ground truth that needs no odometry:
+    # tachometer counts over taped 4 m straight passes give 3955-3992 (13
+    # passes, 0.25-1.0 m/s), and a 10-turn tyre roll-out (2.100 / 2.110 m)
+    # gives 3922-3941 through gear ratio 6.897 x 2 pole pairs. Set to 3940.
+    # Before this the car drove ~5 % slower than commanded and vesc_odom read
+    # ~5 % fast. VSLAM gives ~3690 on the same passes and is the outlier.
+    speed_to_erpm_gain: 3940.0 # was 3750.0 (inherited); 4614.0, 3850.0
     # Keep at 0.0. ackermann_to_vesc applies this offset unconditionally
     # (erpm = gain * speed + offset), so a nonzero value makes a commanded
     # 0.0 m/s produce nonzero ERPM and the car creeps whenever asked to stop.
@@ -41,8 +44,15 @@
     # servo clamp; these two bags never saturate at all. So the offset was
     # right all along and only the gain was ever wrong.
     # Both still to be confirmed by the Stage 0 bench sweep.
+    #
+    # Offset remeasured 2026-12-18 by driving: taped straight passes approaching
+    # zero from each side (scripts/live_runs/straight_pass.py --servo, then
+    # scripts/analysis/speed_steps.py). The car went straight at 0.5423 in one
+    # session and 0.5476 in the next (after a hand-pushed roll-out and a battery
+    # swap); within a session left and right approach differ only ~0.001. Set to
+    # 0.545, between the two. The centre moves ~0.006 (~0.3 deg) with handling.
     steering_angle_to_servo_gain: -1.1448 # was -1.4 (unmeasured, from another car)
-    steering_angle_to_servo_offset: 0.5600 # measured 0.5591/0.5610 - confirms the inherited value
+    steering_angle_to_servo_offset: 0.545 # was 0.56 (inherited; 2026-08 transient fits 0.5591/0.5610)
 
     port: "/dev/sensors/vesc"
     duty_cycle_min: 0.0
