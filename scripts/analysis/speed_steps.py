@@ -298,7 +298,7 @@ def main():
     if s0s:
         sd = statistics.stdev(s0s) if len(s0s) > 1 else float('nan')
         print(f'zero-steer servo s0: mean {statistics.fmean(s0s):.4f}, sd {sd:.4f}, '
-              f'n={len(s0s)}  (configured 0.545 since 2026-12-18, 0.56 before)')
+              f'n={len(s0s)}  (configured 0.550 since 2026-12-19, 0.545 from 2026-12-18, 0.56 before)')
     gains = [r['gain'] for r in rows if r['gain']]
     if gains:
         print(f'speed_to_erpm_gain vs VSLAM: median {statistics.median(gains):.0f} '
