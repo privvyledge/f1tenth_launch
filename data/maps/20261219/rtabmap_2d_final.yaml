@@ -1,0 +1,12 @@
+image: rtabmap_2d_final.pgm
+mode: trinary
+resolution: 0.05
+origin: [-4.18, -9.73, 0]
+negate: 0
+occupied_thresh: 0.65
+# 0.196, not map_saver's 0.25: unknown cells are saved as shade 205, i.e. occupancy
+# (255 - 205) / 255 = 0.196, which 0.25 would load as free. At 0.196 they stay unknown.
+free_thresh: 0.196
+# Source: RTABMap database rtabmap_173820.db (offline build of the 2026-12-19 30 Hz mapping
+# drive, which starts and ends on the parking-spot sticker). cloud_voxel_0p05.pcd comes from
+# the same database and is already moved into this grid's frame.

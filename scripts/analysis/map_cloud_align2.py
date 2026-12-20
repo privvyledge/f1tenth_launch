@@ -44,9 +44,9 @@ def f1(a, b, tol_cells):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--pgm', default='data/maps/20260805/rtabmap_2d_final.pgm')
-    ap.add_argument('--yaml', dest='yml', default='data/maps/20260805/rtabmap_2d_final.yaml')
-    ap.add_argument('--pcd', default='data/maps/20260805/cloud_voxel_0p05.pcd')
+    ap.add_argument('--pgm', default='data/maps/20261219/rtabmap_2d_final.pgm')
+    ap.add_argument('--yaml', dest='yml', default='data/maps/20261219/rtabmap_2d_final.yaml')
+    ap.add_argument('--pcd', default='data/maps/20261219/cloud_voxel_0p05.pcd')
     ap.add_argument('--zmin', type=float, default=0.10)
     ap.add_argument('--zmax', type=float, default=1.20)
     ap.add_argument('--res', type=float, default=0.05)

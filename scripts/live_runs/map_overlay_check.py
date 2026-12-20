@@ -34,7 +34,7 @@ from sensor_msgs_py import point_cloud2
 # straight out of rtabmap-export is in the run's START frame and is yawed against
 # the grid -- run scripts/analysis/cloud_to_grid_frame.py first.
 CANDIDATES = [
-    'data/maps/20260805/cloud_voxel_0p05.pcd',
+    'data/maps/20261219/cloud_voxel_0p05.pcd',
 ]
 
 

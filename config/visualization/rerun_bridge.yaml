@@ -28,7 +28,7 @@ static:
   assets:
     - kind: pcd
       entity: world/map_cloud
-      path: data/maps/20260805/cloud_voxel_0p05.pcd
+      path: data/maps/20261219/cloud_voxel_0p05.pcd
       frame: map
       radius: 0.015
     # Placeholder body until a real vehicle model exists. Dimensions are

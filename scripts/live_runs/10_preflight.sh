@@ -45,19 +45,19 @@ fi
 # /workspaces is a CONTAINER LAYER, not a bind mount, so a fresh container serves
 # the IMAGE's source -- frozen at the image build date, not git HEAD. Every check
 # against "the installed tree" is meaningless until the stage script has run.
-# The cheapest fingerprint is the map set: the current maps live in 20260805/,
+# The cheapest fingerprint is the map set: the current maps live in 20261219/,
 # and the pre-2026-08-11 (bug-237) defaults point at the retired raslab map.
 # Cost of not checking: on 2026-08-30 an unstaged container served the raslab grid
 # (origin -3.95,-9.87) and the Jan-2024 cloud, which looks exactly like a rotated
 # 3D map, plus the pre-bug-248 IMU chain that ran map->base_link out to 6.3 km.
 if PKG_SHARE="$(ros2 pkg prefix f1tenth_launch 2>/dev/null)/share/f1tenth_launch"; then
-  if [[ -d "$PKG_SHARE/data/maps/20260805" ]]; then
-    info "map set staged: data/maps/20260805 present"
+  if [[ -d "$PKG_SHARE/data/maps/20261219" ]]; then
+    info "map set staged: data/maps/20261219 present"
   else
-    fail "data/maps/20260805 MISSING from the installed tree ($PKG_SHARE).
+    fail "data/maps/20261219 MISSING from the installed tree ($PKG_SHARE).
           This container has not been staged -- it is serving the image's source,
           which predates the bug-237 map fix. It will silently load the retired
-          raslab map (origin -3.95,-9.87 instead of -9.29,-6.06) and the Jan-2024
+          raslab map (origin -3.95,-9.87 instead of -4.18,-9.73) and the Jan-2024
           point cloud, and the pair looks misaligned in RViz. Run the current
           stage script before launching anything."
   fi
@@ -71,15 +71,16 @@ if PKG_SHARE="$(ros2 pkg prefix f1tenth_launch 2>/dev/null)/share/f1tenth_launch
   # out in the frame the run STARTED in; the ROS node publishes grid_prob_map
   # anchored so the LATEST pose agrees with odometry, and map_saver captures the
   # .pgm in THAT frame. The two differ by the yaw the optimizer removed over the
-  # run -- 25.33 deg for the 2026-08-05 build. Both get labelled "map", so a
+  # run -- 25.33 deg for the 2026-08-05 build, 0.30 deg and 0.27 m for the
+  # 2026-12-19 build (rtabmap_173820.db). Both get labelled "map", so a
   # straight export pairs a correct-looking cloud with the grid at a silent
   # rotation. Fix is scripts/analysis/cloud_to_grid_frame.py.
   #
-  # Checked as a fingerprint, not a re-derivation: a 25 deg yaw moves the
-  # axis-aligned bounding box well outside this tolerance, and the FIELDS line
+  # Checked as a fingerprint, not a re-derivation: the current build's straight
+  # export sits 0.25 m off in x, outside the 0.10 m tolerance, and the FIELDS line
   # catches bug-266 (a cloud exported without rgb renders flat white in RViz,
   # logs nothing, and passes every geometric check).
-  _cloud="$PKG_SHARE/data/maps/20260805/cloud_voxel_0p05.pcd"
+  _cloud="$PKG_SHARE/data/maps/20261219/cloud_voxel_0p05.pcd"
   if [[ -f "$_cloud" ]]; then
     _verdict="$(python3 - "$_cloud" <<'PY' 2>/dev/null || echo "ERR unreadable"
 import struct, sys, math
@@ -110,17 +111,16 @@ PY
         if python3 -c "
 import sys
 got = [float(v) for v in sys.argv[1:5]]
-exp = [-5.504, 3.795, -5.619, 3.519]
-sys.exit(0 if all(abs(g - e) < 0.30 for g, e in zip(got, exp)) else 1)" "$2" "$3" "$4" "$5"; then
+exp = [-4.753, 5.057, -10.547, 3.706]
+sys.exit(0 if all(abs(g - e) < 0.10 for g, e in zip(got, exp)) else 1)" "$2" "$3" "$4" "$5"; then
           info "3D cloud in the grid frame (bug-265 corrected, rgb present)"
         else
           fail "the 3D cloud is NOT in the grid frame -- bug-265.
                 bounding box x[$2, $3] y[$4, $5]; expected
-                x[-5.504, 3.795] y[-5.619, 3.519] within 0.30 m.
+                x[-4.753, 5.057] y[-10.547, 3.706] within 0.10 m.
                 This is almost certainly a cloud straight out of rtabmap-export,
-                which is yawed ~25.33 deg against the occupancy grid. Run it
-                through scripts/analysis/cloud_to_grid_frame.py --transform-db
-                first, and say which database the transform came from."
+                still in the frame of the drive's first node. Move it into the
+                grid frame first, and say which database the transform came from."
         fi ;;
       *) warn "could not fingerprint the 3D cloud ($_cloud) -- skipping the bug-265 check" ;;
     esac

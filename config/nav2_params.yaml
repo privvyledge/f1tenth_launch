@@ -585,7 +585,7 @@ map_server:
   ros__parameters:
     use_sim_time: False
     # Overridden by the map_file launch arg; kept in sync with it so the fallback is not a stale map.
-    yaml_filename: "20260805/rtabmap_2d_final.yaml"
+    yaml_filename: "20261219/rtabmap_2d_final.yaml"
 
 map_saver:
   ros__parameters:
