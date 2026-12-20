@@ -29,9 +29,10 @@ code:
 # also records resolution, origin, the load log and the four-corner convention test
 # (origin yaw must be 0 or the map is refused).
 map:
-  yaml_sha256:
-  image_sha256:
-  mask_sha256:
+  # data/maps/20261219/rtabmap_2d_final.yaml (f1tenth_launch 2d39d40), filled 2026-12-19.
+  yaml_sha256: 5801cb8c28fc28105e41326b126a16f512c7471fca344cf365d92ee4a1e36af6
+  image_sha256: 9dc158b5e1ee5ef60c62c22713658111c11df1f35ef39ac214e05628afb9020a
+  mask_sha256: 1fbf833c65d23a8c5cbde0de1b5d5fc22f396751b994e8e938be119abb6359d7
 
 survey:
   path: /mnt/c/Users/boluo/OneDrive - Florida State University/MyFSU_OneDrive/CoCurricular/Research/Dr Anubi/Research/Collaborations/CAPS People/LUSCIO_ROS/data/webcam/07132023/stickers/all_world_coordinates_with_id_only.csv
@@ -153,7 +154,7 @@ stickers:
 drives:
   - name: sfit
     placements:
-      - {sticker: 51, role: fit}     # 1  start, parking spot
+      - {sticker: 51, role: fit}     # 1  start on survey 51, NOT the parking spot (that is survey 66)
       - {sticker: 53, role: fit}
       - {sticker: 75, role: check}
       - {sticker: 91, role: fit}
