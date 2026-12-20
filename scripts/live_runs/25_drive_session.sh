@@ -100,6 +100,7 @@ cmd_launch() {
       command_gate_require_heartbeat:=True \
       reset_realsense:="$RESET_REALSENSE" \
       publish_realsense_pointcloud:="${PUBLISH_REALSENSE_POINTCLOUD:-True}" \
+      launch_realsense_splitter_node:="${SPLITTER:-False}" \
       max_speed:="$max_speed" \
       max_steering:="$MAX_STEERING" \
       vesc_poll_rate:="${VESC_POLL_RATE:-100.0}" \

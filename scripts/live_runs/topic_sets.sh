@@ -41,6 +41,16 @@ TOPICS_CAMERA=$(_ns \
 
 TOPICS_CAMERA_CLOUD=$(_ns camera/depth/color/points)
 
+# With SPLITTER=True the emitter flashes frame by frame and the realsense splitter
+# publishes the emitter-on depth registered to colour (dense, 30 Hz) and the
+# emitter-off IR pair VSLAM uses. The raw 60 Hz streams then alternate dense and
+# sparse frames, so an offline RGB-D map needs the splitter's depth instead.
+TOPICS_CAMERA_SPLITTER=$(_ns \
+  camera/realsense_splitter_node/output/depth_registered \
+  camera/realsense_splitter_node/output/depth_registered/camera_info \
+  camera/realsense_splitter_node/output/infra_1 \
+  camera/realsense_splitter_node/output/infra_2)
+
 # The camera IMU alone, without a single image stream. Recording the D435i's
 # image topics costs ~125 MB/s and, measured on armA_loop_212826 (2026-09-01),
 # starves librealsense's USB thread: the infra1/infra2 pair stopped 4.9 s after
@@ -177,7 +187,11 @@ set_for() {
     mapping)
       printf '%s\n' "$TOPICS_TF" "$TOPICS_LIDAR" "$TOPICS_CAMERA" \
                     "$TOPICS_VEHICLE" "$TOPICS_ACTUATOR" \
-                    "$TOPICS_ODOM_LOCAL" "$TOPICS_ODOM_VSLAM" "$TOPICS_JOY" ;;
+                    "$TOPICS_ODOM_LOCAL" "$TOPICS_ODOM_VSLAM" "$TOPICS_JOY"
+      if [[ "${SPLITTER,,}" == "true" ]]; then
+        printf '%s\n' "$TOPICS_CAMERA_SPLITTER"
+      fi
+      ;;
     drive)
       # The multi-bag driven-session set (25_drive_session.sh): offline mapping
       # AND trajectory-tracking runs are recorded with one identical set, so the
