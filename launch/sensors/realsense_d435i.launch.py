@@ -199,9 +199,17 @@ def launch_setup(context, *args, **kwargs):
     # emitter-off IR pair (clean for VSLAM) and the emitter-on depth (dense). Turning the
     # splitter on therefore turns flashing on, so the two can never be set half-way.
     splitter_on = launch_realsense_splitter_node.perform(context).lower() == 'true'
+    # Typed values, not strings: a plain str reaches the driver as a string parameter, which it
+    # rejects ("expected [integer] got [string]") and leaves the emitter on for every frame.
+    # LaunchConfiguration values are YAML-parsed by launch_ros, so the defaults are unaffected.
+    # The splitter's depth_image_proc register node subscribes to camera_info RELIABLE, so a
+    # best-effort camera_info never reaches it. A reliable publisher still serves best-effort
+    # subscribers, so only the two camera_info topics it reads change.
+    info_qos = qos
     if splitter_on:
-        emitter_enabled = '1'
-        emitter_on_off = 'True'
+        emitter_enabled = 1
+        emitter_on_off = True
+        info_qos = 'DEFAULT'
 
     common_realsense_parameters = {
         "use_sim_time": use_sim_time,
@@ -219,12 +227,12 @@ def launch_setup(context, *args, **kwargs):
         "depth_module.emitter_enabled": emitter_enabled,
         "depth_module.emitter_on_off": emitter_on_off,
         "color_qos": qos,
-        "color_info_qos": qos,
+        "color_info_qos": info_qos,
         "infra_qos": qos,
         "infra1_qos": qos,
         "infra2_qos": qos,
         "depth_qos": qos,
-        "depth_info_qos": qos,
+        "depth_info_qos": info_qos,
         "pointcloud.pointcloud_qos": qos,
         "json_file_path": json_file_path
     }
