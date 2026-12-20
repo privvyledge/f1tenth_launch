@@ -35,10 +35,13 @@ def launch_setup(context, *args, **kwargs):
     component_container_name = LaunchConfiguration('component_container_name', default='realsense_container')
     intra_process_comms = LaunchConfiguration("intra_process_comms", default=True)
     realsense_config_file = LaunchConfiguration('realsense_config_file', default=realsense_config_file_path)
-    # '/camera/camera/depth/image_rect_raw' or '/camera/camera/aligned_depth_to_color/image_raw'
+    # Relative to the camera namespace (e.g. 'depth/image_rect_raw'), or absolute.
     depth_topic = LaunchConfiguration('depth_topic', default='depth/image_rect_raw')
     input_qos = LaunchConfiguration('input_qos', default='SENSOR_DATA')
-    output_qos = LaunchConfiguration('output_qos', default='SENSOR_DATA')
+    # DEFAULT (reliable) reaches both best-effort subscribers (VSLAM, nvblox) and reliable ones
+    # (depth_image_proc); SENSOR_DATA would leave the depth registration starved.
+    output_qos = LaunchConfiguration('output_qos', default='DEFAULT')
+    register_depth_to_color = LaunchConfiguration('register_depth_to_color', default='True')
 
     # Declare launch arguments
     use_sim_time_la = DeclareLaunchArgument(
@@ -84,8 +87,14 @@ def launch_setup(context, *args, **kwargs):
                                            description="The output QoS of the topics published by the "
                                                        "realsense splitter node.")
 
+    register_depth_to_color_arg = DeclareLaunchArgument(
+            'register_depth_to_color', default_value=register_depth_to_color,
+            description='Also publish the emitter-on depth registered to the colour camera on '
+                        '<camera>/realsense_splitter_node/output/depth_registered (for RGB-D RTABMap).')
+
     # Add launch arguments to a list
     launch_args = [
+        register_depth_to_color_arg,
         use_sim_time_la,
         use_namespace_la,
         namespace_la,
@@ -100,15 +109,30 @@ def launch_setup(context, *args, **kwargs):
         output_qos_arg
     ]
 
-    # Get camera name as string
     camera_name_str = camera_name.perform(context)
     depth_topic_str = depth_topic.perform(context)
+    namespace_str = namespace.perform(context)
+    use_ns = use_namespace.perform(context).lower() == 'true' and namespace_str != ''
+    attach = attach_to_shared_component_container.perform(context).lower() == 'true'
+    register_depth = register_depth_to_color.perform(context).lower() == 'true'
 
-    if camera_name_str != '':
-        camera_name_str += '/'
+    # The splitter lives in the camera's namespace (as in nvblox_examples_bringup), so its
+    # private outputs land on <ns>/<camera>/realsense_splitter_node/output/{infra_1,infra_2,depth},
+    # the topics mapping.launch.py and localization.launch.py subscribe to. Its input remaps are
+    # therefore relative to the camera namespace: 'infra1/image_rect_raw', not 'camera/infra1/...'.
+    # The namespace is spelled out rather than pushed, exactly like the camera node in
+    # realsense_d435i.launch.py, so both resolve the same way wherever this file is included.
+    node_namespace = '/'.join(p for p in [namespace_str if use_ns else '', camera_name_str] if p)
 
-    if not depth_topic_str.startswith('/'):
-        depth_topic_str = camera_name_str + depth_topic_str
+    # LoadComposableNodes resolves a relative container name from the root, not from a pushed
+    # namespace, so the target must carry the robot namespace itself (same convention as
+    # container_name_full in realsense_d435i.launch.py). When attaching, the caller passes the
+    # container's full name.
+    container_name_str = component_container_name.perform(context)
+    if attach:
+        target_container = container_name_str
+    else:
+        target_container = (namespace_str + '/' if use_ns else '') + container_name_str
 
     # Run nodes
     '''Create a container if not joining one for the realsense splitter'''
@@ -121,7 +145,7 @@ def launch_setup(context, *args, **kwargs):
     )
 
     realsense_splitter_component = ComposableNode(
-            # namespace=namespace,
+            namespace=node_namespace,
             name='realsense_splitter_node',
             package='realsense_splitter',
             plugin='nvblox::RealsenseSplitterNode',
@@ -131,14 +155,35 @@ def launch_setup(context, *args, **kwargs):
                 'output_qos': output_qos,
             }],
             remappings=[
-                ('input/infra_1', camera_name_str + 'infra1/image_rect_raw'),
-                ('input/infra_1_metadata', camera_name_str + 'infra1/metadata'),
-                ('input/infra_2', camera_name_str + 'infra2/image_rect_raw'),
-                ('input/infra_2_metadata', camera_name_str + 'infra2/metadata'),
+                ('input/infra_1', 'infra1/image_rect_raw'),
+                ('input/infra_1_metadata', 'infra1/metadata'),
+                ('input/infra_2', 'infra2/image_rect_raw'),
+                ('input/infra_2_metadata', 'infra2/metadata'),
                 ('input/depth', depth_topic_str),
-                ('input/depth_metadata', camera_name_str + 'depth/metadata'),
-                ('input/pointcloud', camera_name_str + 'depth/color/points'),
-                ('input/pointcloud_metadata', camera_name_str + 'depth/metadata'),
+                ('input/depth_metadata', 'depth/metadata'),
+                ('input/pointcloud', 'depth/color/points'),
+                ('input/pointcloud_metadata', 'depth/metadata'),
+                ('/tf', 'tf'),
+                ('/tf_static', 'tf_static')
+            ]
+    )
+
+    # The splitter's depth is the raw depth stream (emitter-on frames only), not aligned to colour.
+    # RGB-D consumers (RTABMap) need it registered into the colour camera; nvblox takes the raw
+    # depth with depth/camera_info and does not need this. depth_image_proc subscribes RELIABLE,
+    # so output_qos must not be SENSOR_DATA (best-effort) or this node silently receives nothing.
+    depth_register_component = ComposableNode(
+            namespace=node_namespace,
+            name='splitter_depth_register',
+            package='depth_image_proc',
+            plugin='depth_image_proc::RegisterNode',
+            parameters=[{'use_sim_time': use_sim_time}],
+            remappings=[
+                ('depth/image_rect', 'realsense_splitter_node/output/depth'),
+                ('depth/camera_info', 'depth/camera_info'),
+                ('rgb/camera_info', 'color/camera_info'),
+                ('depth_registered/image_rect', 'realsense_splitter_node/output/depth_registered'),
+                ('depth_registered/camera_info', 'realsense_splitter_node/output/depth_registered/camera_info'),
                 ('/tf', 'tf'),
                 ('/tf_static', 'tf_static')
             ]
@@ -146,11 +191,12 @@ def launch_setup(context, *args, **kwargs):
 
     realsense_driver_component = LoadComposableNodes(
             condition=IfCondition(launch_realsense_driver),
-            target_container=component_container_name,
+            target_container=target_container,
             composable_node_descriptions=[
                 # Realsense Driver Node Factory
                 ComposableNode(
-                        # namespace=namespace,
+                        namespace=namespace_str if use_ns else '',
+                        name=camera_name_str if camera_name_str else None,
                         package='realsense2_camera',
                         plugin='realsense2_camera::RealSenseNodeFactory',
                         parameters=[realsense_config_file],  # todo: pass the input QoS
@@ -160,11 +206,9 @@ def launch_setup(context, *args, **kwargs):
     )
 
     load_composable_nodes = LoadComposableNodes(
-            target_container=component_container_name,
-            composable_node_descriptions=[
-                # RealSense splitter node
-                realsense_splitter_component
-            ]
+            target_container=target_container,
+            composable_node_descriptions=[realsense_splitter_component]
+                                         + ([depth_register_component] if register_depth else [])
     )
 
     realsense_splitter_group = GroupAction(
@@ -173,15 +217,12 @@ def launch_setup(context, *args, **kwargs):
                         condition=IfCondition(use_namespace),
                         namespace=namespace
                 ),
-                # nodes
                 realsense_splitter_container,
-                realsense_driver_component,
-                load_composable_nodes
             ]
     )
 
     # Add launch arguments and nodes to the launch description
-    ld = launch_args + [realsense_splitter_group]
+    ld = launch_args + [realsense_splitter_group, realsense_driver_component, load_composable_nodes]
     return ld
 
 

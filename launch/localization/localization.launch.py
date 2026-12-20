@@ -117,6 +117,7 @@ def launch_setup(context, *args, **kwargs):
     # cuVSLAM's landmark/observation/SLAM views are RViz-only. Set False to rule them out as the source
     # of the periodic ~633 ms image-jitter stall (see testing notes, 2026-08-04).
     visual_slam_enable_visualization = LaunchConfiguration('visual_slam_enable_visualization', default='True')
+    launch_realsense_splitter_node = LaunchConfiguration('launch_realsense_splitter_node', default='False')
     odom_tf_publisher = LaunchConfiguration('odom_tf_publisher', default='ekf')
     map_tf_publisher = LaunchConfiguration('map_tf_publisher', default='amcl')
     seed_initialpose = LaunchConfiguration('seed_initialpose', default='True')
@@ -272,6 +273,12 @@ def launch_setup(context, *args, **kwargs):
             description='Publish the cuVSLAM landmark/observation/SLAM visualization topics. '
                         'RViz-only; set False to reduce VSLAM load.')
 
+    launch_realsense_splitter_node_la = DeclareLaunchArgument(
+            'launch_realsense_splitter_node', default_value=launch_realsense_splitter_node,
+            description='The camera runs the realsense splitter (emitter flashing): read the emitter-off '
+                        'IR pair from <camera>/realsense_splitter_node/output/infra_{1,2} and the '
+                        'registered emitter-on depth from .../output/depth_registered.')
+
     launch_map_server_la = DeclareLaunchArgument(
             'launch_map_server', default_value=launch_map_server,
             description='Whether to launch the map server. '
@@ -402,6 +409,21 @@ def launch_setup(context, *args, **kwargs):
 
     if camera_name_str != '':
         camera_name_str += '/'
+
+    # With the splitter on, every other IR frame carries the emitter's dot pattern; only the
+    # splitter's emitter-off outputs are usable for stereo odometry, VSLAM and RTABMap. Camera
+    # infos stay on infra{1,2}/camera_info (the splitter keeps each frame's stamp, as in
+    # nvblox_examples_bringup's vslam.launch.py).
+    if launch_realsense_splitter_node.perform(context).lower() == 'true':
+        ir_left_topic = camera_name_str + 'realsense_splitter_node/output/infra_1'
+        ir_right_topic = camera_name_str + 'realsense_splitter_node/output/infra_2'
+        rgbd_depth_topic = camera_name_str + 'realsense_splitter_node/output/depth_registered'
+        approx_rgbd_sync = 'true'  # registered depth keeps the depth stamp, not the colour one
+    else:
+        ir_left_topic = camera_name_str + 'infra1/image_rect_raw'
+        ir_right_topic = camera_name_str + 'infra2/image_rect_raw'
+        rgbd_depth_topic = camera_name_str + 'aligned_depth_to_color/image_raw'
+        approx_rgbd_sync = 'false'
 
     # Load Nodes
     load_nodes = GroupAction(
@@ -597,12 +619,13 @@ def launch_setup(context, *args, **kwargs):
                 "icp_odometry": 'True' if odom_tf_publisher_str.lower() == 'rtabmap' else 'False',
                 'wait_imu_to_init': 'True',
                 'imu_topic': camera_name_str + 'imu/filtered',  # '/camera/imu/filtered', '/vehicle/sensors/imu/data'
-                "left_image_topic": camera_name_str + 'infra1/image_rect_raw',
-                "right_image_topic": camera_name_str + 'infra2/image_rect_raw',
+                "left_image_topic": ir_left_topic,
+                "right_image_topic": ir_right_topic,
                 "left_camera_info_topic": camera_name_str + 'infra1/camera_info',
                 "right_camera_info_topic": camera_name_str + 'infra2/camera_info',
                 "rgb_topic": camera_name_str + 'color/image_raw',  # camera_name_string + 'color/image_raw', left_image_topic
-                "depth_topic": camera_name_str + 'aligned_depth_to_color/image_raw',
+                "depth_topic": rgbd_depth_topic,
+                "approx_rgbd_sync": approx_rgbd_sync,
                 "odom_topic": 'odometry/local',
                 "camera_info_topic": camera_name_str + 'color/camera_info',  # 'color/camera_info', 'infra1/camera_info'
                 "scan_topic": scan_prefix_str + 'scan_filtered',
@@ -721,9 +744,9 @@ def launch_setup(context, *args, **kwargs):
             output='log',
             arguments=['--ros-args', '--log-level', log_level],
             remappings=[
-                ('left/image_rect', camera_name_str + 'infra1/image_rect_raw'),
+                ('left/image_rect', ir_left_topic),
                 ('left/camera_info', camera_name_str + 'infra1/camera_info'),
-                ('right/image_rect', camera_name_str + 'infra2/image_rect_raw'),
+                ('right/image_rect', ir_right_topic),
                 ('right/camera_info', camera_name_str + 'infra2/camera_info'),
                 # ('imu', 'vehicle/sensors/imu/data'),  # imu must have orientation
                 ('odom', 'odom/rtabmap/stereo'),
@@ -982,10 +1005,8 @@ def launch_setup(context, *args, **kwargs):
                                         'load_map': 'False',  # todo: set to True (remap the rviz initial_pose to this). I should probably create an argument for init_pose guess
                                         'map_path': visual_slam_map_path,
                                         'launch_realsense_driver': 'False',
-                                        'left_image_topic': camera_name_str + 'infra1/image_rect_raw',
-                                        # '/camera/realsense_splitter_node/output/infra_1',
-                                        'right_image_topic': camera_name_str + 'infra2/image_rect_raw',
-                                        # '/camera/realsense_splitter_node/output/infra_2',
+                                        'left_image_topic': ir_left_topic,
+                                        'right_image_topic': ir_right_topic,
                                         'imu_topic': camera_name_str + 'imu/filtered',  # '/camera/camera/imu/filtered'
                                         'image_qos': qos,  # DEFAULT.
                                         'imu_qos': qos_imu,
@@ -1271,6 +1292,7 @@ def launch_setup(context, *args, **kwargs):
         seed_initialpose_action,
         localize_on_startup_la,
         visual_slam_enable_visualization_la,
+        launch_realsense_splitter_node_la,
         launch_particle_filter_la,
         particle_filter_config_la,
         particle_filter_node,

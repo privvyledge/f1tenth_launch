@@ -195,6 +195,14 @@ def launch_setup(context, *args, **kwargs):
     if use_composition_str.lower() == 'true':
         container_name_full = namespace_str + '/' + component_container_name_str
 
+    # The splitter only works on an emitter that alternates on/off frame by frame: it keeps the
+    # emitter-off IR pair (clean for VSLAM) and the emitter-on depth (dense). Turning the
+    # splitter on therefore turns flashing on, so the two can never be set half-way.
+    splitter_on = launch_realsense_splitter_node.perform(context).lower() == 'true'
+    if splitter_on:
+        emitter_enabled = '1'
+        emitter_on_off = 'True'
+
     common_realsense_parameters = {
         "use_sim_time": use_sim_time,
         "initial_reset": reset_realsense,
@@ -327,11 +335,14 @@ def launch_setup(context, *args, **kwargs):
                 'namespace': namespace,  # namespace if (use_namespace_str.lower() == 'true' and namespace_str) else '',
                 'camera_name': camera_name,
                 'launch_realsense_driver': 'False',
-                'depth_topic': camera_name_str + 'depth/image_rect_raw',
+                'depth_topic': 'depth/image_rect_raw',  # relative to the camera namespace
                 'input_qos': qos,
-                'output_qos': qos,
-                'attach_to_shared_component_container': attach_to_shared_component_container,
-                'component_container_name': component_container_name,  # container_name_full
+                'output_qos': 'DEFAULT',  # reliable: depth_image_proc's register subscribes RELIABLE
+                # Under composition, join the camera's own container by its full name; otherwise
+                # the splitter gets a container of its own (never one named like the camera's).
+                'attach_to_shared_component_container': 'True' if use_composition_str.lower() == 'true' else 'False',
+                'component_container_name': container_name_full if use_composition_str.lower() == 'true'
+                else 'realsense_splitter_container',
                 'intra_process_comms': intra_process_comms,
             }.items()
     )

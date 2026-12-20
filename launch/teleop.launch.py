@@ -719,6 +719,7 @@ def launch_setup(context, *args, **kwargs):
                             'launch_particle_filter': 'False',  # launch_global_localization
                             'launch_map_server': launch_map_server,
                             'localize_on_startup': localize_isaac_vslam_on_startup,
+                            'launch_realsense_splitter_node': launch_realsense_splitter_node,
                             # "map_file": map_file,
                             "use_sim_time": use_sim_time,
                             "use_gpu": use_gpu,

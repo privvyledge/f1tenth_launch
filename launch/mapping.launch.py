@@ -712,12 +712,19 @@ def launch_setup(context, *args, **kwargs):
     right_image_topic = camera_name_string + 'infra2/image_rect_raw'
     depth_topic = camera_name_string + 'aligned_depth_to_color/image_raw'  # /camera/camera/depth/image_rect_raw
     depth_info_topic = camera_name_string + 'aligned_depth_to_color/camera_info'  # /camera/camera/depth/camera_info
+    rgbd_depth_topic = depth_topic  # RTABMap RGB-D: depth in the colour camera's frame
+    approx_rgbd_sync = 'false'      # the driver stamps aligned depth like its colour frame
     if realsense_splitter_enabled_string.lower() == 'true':
         left_image_topic = camera_name_string + 'realsense_splitter_node/output/infra_1'
         right_image_topic = camera_name_string + 'realsense_splitter_node/output/infra_2'
-        # todo: might need to launch RTABMaps depth realignment to color node if using realsense splitter
+        # nvblox: the raw emitter-on depth with its own camera_info.
         depth_topic = camera_name_string + 'realsense_splitter_node/output/depth'
         depth_info_topic = camera_name_string + 'depth/camera_info'
+        # RTABMap pairs depth with colour/camera_info, so it takes the same depth registered into
+        # the colour camera (depth_image_proc in realsense_splitter.launch.py). That keeps the
+        # depth stamp, so the colour pairing has to be approximate.
+        rgbd_depth_topic = camera_name_string + 'realsense_splitter_node/output/depth_registered'
+        approx_rgbd_sync = 'true'
 
     # See (https://github.com/introlab/rtabmap/blob/master/corelib/include/rtabmap/core/Parameters.h#L161)
     # Eagerly evaluate use_gpu_string here inside OpaqueFunction so the condition is baked as a
@@ -844,7 +851,8 @@ def launch_setup(context, *args, **kwargs):
                 "left_camera_info_topic": camera_name_string + 'infra1/camera_info',
                 "right_camera_info_topic": camera_name_string + 'infra2/camera_info',
                 "rgb_topic": camera_name_string + 'color/image_raw',  # camera_name_string + 'color/image_raw', left_image_topic
-                "depth_topic": depth_topic,  # depth_topic, camera_name_string + 'depth/image_rect_raw'
+                "depth_topic": rgbd_depth_topic,
+                "approx_rgbd_sync": approx_rgbd_sync,
                 "odom_topic": 'rtabmap/odom' if enable_odom_here else 'odometry/local',
                 "camera_info_topic": camera_name_string + 'color/camera_info',  # 'color/camera_info', 'infra1/camera_info'
                 "scan_topic": 'lidar/scan_filtered',

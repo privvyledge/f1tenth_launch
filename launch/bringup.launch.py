@@ -986,6 +986,7 @@ def launch_setup(context, *args, **kwargs):
                                         "qos_imu": realsense_qos,
                                         "gravitational_acceleration": gravitational_acceleration,
                                         "localize_on_startup": localize_isaac_vslam_on_startup,
+                                        "launch_realsense_splitter_node": launch_realsense_splitter_node,
                                         "seed_initialpose": seed_initialpose,
                                         "initialpose_seed_delay": initialpose_seed_delay,
                                         "log_level": log_level,

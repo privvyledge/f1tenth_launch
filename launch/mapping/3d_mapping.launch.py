@@ -39,6 +39,7 @@ def generate_launch_description():
     localization = LaunchConfiguration('localization')
     queue_size = LaunchConfiguration('queue_size')
     approx_sync = LaunchConfiguration('approx_sync')
+    approx_rgbd_sync = LaunchConfiguration('approx_rgbd_sync', default='false')
     approx_sync_max_interval = LaunchConfiguration('approx_sync_max_interval', default=0.05)  # [sec]. 0.0 means infinite
     publish_map_tf = LaunchConfiguration('publish_map_tf')
     publish_odom_tf = LaunchConfiguration('publish_odom_tf')
@@ -170,6 +171,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
                 'approx_sync', default_value='True',
                 description='Synchronize topics'),
+
+        DeclareLaunchArgument(
+                'approx_rgbd_sync', default_value=approx_rgbd_sync,
+                description='rgbd_sync pairing of colour, depth and camera_info: false = exact stamps (the '
+                            'driver\'s aligned depth), true = approximate (depth registered from the '
+                            'realsense splitter keeps the depth stamp).'),
 
         DeclareLaunchArgument(
                 'approx_sync_max_interval', default_value=approx_sync_max_interval,
@@ -346,7 +353,7 @@ def generate_launch_description():
 
                                 # # Setup synchronization, especially when trying to fuse stereo with LaserScans and external odom
                                 'rgbd_sync': 'true',
-                                'approx_rgbd_sync': 'false',
+                                'approx_rgbd_sync': approx_rgbd_sync,
 
                                 'qos': qos,
                                 'qos_image': qos_image,
