@@ -426,3 +426,162 @@ delay, and they are re-fitting against gyro. The 60 ms + 40 ms here was gyro
 throughout, and the < 20 ms throttle figure was on differenced ERPM, so neither
 carries that delay. Treat any LUCIO 160 ms in a document older than 2026-08-08
 as superseded.
+
+---
+
+## Floor session 2026-12-19 — gain 3940, offset 0.545
+
+Bags in `/mnt/shared_dir/bags/20261219/`, logs and analysis output in
+`/mnt/shared_dir/run/lab_20261219/` (`bags.txt`, `notes.txt`, `analysis/`). Every
+speed number below is from the tachometer (395.2 counts/m) unless a column says otherwise;
+VSLAM read distance ~7 % long this week, so VSLAM speeds are an upper bound.
+
+### Breakaway (B2c), `breakaway_ramps_053644`
+
+`speed_ramp.py`, 0 → 0.4 → 0 m/s over 20 s, three forward and three reverse ramps, fitted with
+`breakaway.py --ramps`:
+
+| | starts moving | stops (way down) |
+|---|---|---|
+| forward | 232 ERPM (224–238), 0.059 m/s | 166 ERPM (153–169), 0.042 m/s |
+| reverse | −244 ERPM (−272…−231), 0.062 m/s | −176 ERPM (−176…−167), 0.045 m/s |
+
+Once moving, the car creeps at about the commanded speed. Both thresholds sit around the VESC's
+`s_pid_min_erpm` of 200, below which its speed controller does not drive, so the start figure is
+probably that setting rather than static friction (not separated here). The timed steps from
+2026-12-18 (`breakaway_080029`) agree: 0.04 m/s never moved; 0.08, 0.12 and 0.16 m/s commands
+gave 0.17–0.21 m/s (the car overshoots and then holds a minimum); from 0.25 m/s up the speed
+matches the command. Start delay 50–70 ms, overshoot 1.2–1.8×.
+
+### Steering play and lag (B2e), `square_060744`
+
+`square_steps.py` (126 square and 84 step segments, all complete; the rate limiter never
+engaged). Realised/commanded curvature at the base point: left 1.044, right 0.887. Backlash
+half-width 0.020 1/m left (0.28°), 0.015 1/m right (0.21°), 0.4–0.7° total. Lag 100–250 ms,
+noisy on this method; the gyro fit below is the better number.
+
+### Steering centre at 0.545, `check545_062613`
+
+Two valid straight passes (pass 1 void): s0 0.5517 approaching from the left, 0.5521 from the
+right. The centre read further right than before: 0.5423 (2026-12-18 B2), 0.5476 (12-18 confirm),
+0.5519 (this morning), so a zero command at 0.545 drifts slightly left (operator saw this on both
+passes). The afternoon passes below show it wanders rather than creeps one way. Tape gives speed gain 4000–4027 on these two passes (3955–3992 on 13 passes
+2026-12-18).
+
+### Throttle steps with the limiters off (A2d), `tstep_070516`, `tstep_fast_071110`
+
+**Before the speed-loop retune** (Speed Tracker Ki 10000); the same test on the retuned loop is
+under "A2d redo on round 3" below. Launch with `ackermann_to_vesc` limits off (max_accel 0, max_steering_rate 0, max_speed 1.6), so
+the VESC receives a true step. Three passes each at 0.5, 1.0 and 1.5 m/s
+(`a2d_steps_1219.py`, output `analysis/a2d_steps.txt`):
+
+| cmd m/s | first count | t90 | peak, tach | peak, VSLAM body | stop distance | stop time |
+|---|---|---|---|---|---|---|
+| 0.5 | 24–39 ms | 153–185 ms | 1.02–1.09 | 0.98–1.05 at 0.6 s | 0.07–0.09 m | 0.33–0.56 s |
+| 1.0 | 22–54 ms | 133–148 ms | 1.92–2.10 | 1.74–1.81 at 0.6–0.7 s | 0.15–0.20 m | 0.53–0.61 s |
+| 1.5 | 26–30 ms | 163–164 ms | 2.97–3.04 | 2.33 at 0.75 s | 0.28–0.37 m | 0.64–0.83 s |
+
+- **The speed loop overshoots badly under load**: the body (VSLAM) reaches ~2× the command at
+  0.5 m/s, ~1.8× at 1.0 and ~1.55× at 1.5, peaking 0.6–0.75 s after the step. The tachometer
+  peaks are higher still (probably wheel spin at launch). The VESC estimate trails the tachometer by
+  100–200 ms during the rise, which is the Speed Tracker Ki 10000 lag the loop closes on.
+- Motor current flat-tops at 29–29.5 A on every 1.0 and 1.5 m/s launch. That is not the motor
+  current limit (`l_current_max` is 69.6 A in the 2026-12-05 config export) and duty stays
+  ≤ 0.35; the cause is not identified.
+- The "≈1.2 m/s end speed at a 1.5 m/s command" seen live is the oscillation, not a cap: the
+  1.5 m/s passes lasted ~1.5 s, and speed went 2.3 → 1.05–1.2 → rising again when the command
+  ended. Voltage stayed at 12.9–13.0 V, no fault codes, duty ≤ 0.35. The same applies to the
+  apparent "10 % fast" at 1.0 m/s (last 40 % of the pass: tach 1.06–1.08, VSLAM 1.00–1.02, still
+  settling). A settled speed needs passes of 3 s or more.
+- Stops are from the moment the command returns to zero (the speed loop brakes, motor current
+  to −17 A, then releases near standstill).
+
+### Steering flicks (A2c part 3), `flicks_073420`, `flicks_alt_074116`, `flicks_alt2_074448_recovered`
+
+`command_steps.py ladder`, curvature 1.265 (steer 0.314), on the floor. `fit_actuators.py`
+(gyro yaw rate, VSLAM speed), whole bags and per set (`--settle-s 0` on bag slices):
+
+| data | delay | τ | a (rad/servo) | s0 | k vs −1.1448 |
+|---|---|---|---|---|---|
+| ladder set 1, 0.5 m/s | 90 ms | 60 ms | −0.884 | 0.5553 | 1.012 |
+| ladder set 2, 0.8 m/s | 100 ms | 60 ms | −0.829 | 0.5536 | 0.949 |
+| ladder set 3, 0.5 m/s | 90 ms | 60 ms | −0.832 | 0.5520 | 0.953 |
+| alternating, 0.5 / 0.8 m/s | 70 ms | 60 ms | −0.818, −0.816 | 0.5548, 0.5495 | 0.936, 0.934 |
+
+- Steering lag is **70–100 ms delay + 60 ms first-order**, against 60 + 40 ms on the 2026-08-05
+  bags. Modelling it removes ~60–70 % of the residual.
+- The flicks put the centre at 0.550–0.555, independently agreeing with the straight passes.
+- k is 0.93–0.95 except the first set (1.01); the two 0.5 m/s ladder sets differ by 6 % in `a`
+  with no explanation from these data. The `k ≈ 0.96` acceptance band (0.95–1.02) is met
+  by sets 1 and 3 only.
+- `flicks_alt2_074448` lost its last ~45 s to a Jetson power cut (recovered with `mcap recover`
+  plus `ros2 bag reindex`); both 0.8 m/s calls of that bag are gone from the bag and the log.
+
+### Wheels-up return from full lock (box check, 08:10)
+
+`command_steps.py steer --wheels-up`, 0 → −0.314 → 0 → +0.314 → 0, three times. With the
+wheels off the floor every move is one continuous motion of 154–200 ms with no pause longer
+than 25 ms (motion energy in a 240 fps video), so the two-step return from full right seen
+parked on the floor on 2026-12-18 needs tyre load. 0.314 rad in ~170 ms is ~1.8 rad/s in both
+directions (motion duration, not a measured angle).
+
+### VESC speed-loop retune, wheels up (12:20–13:20)
+
+The A2d overshoot above comes from the VESC's own speed loop, so it was retuned in VESC Tool
+through a TCP bridge on the Jetson, one change per round, each read back. Wheels-up steps from
+rest (400–3000 ERPM), scored on the tachometer with a **150 ms window**: at 1000 ERPM one count
+in a 50 ms window reads as 20 % overshoot, so shorter windows are noise.
+
+| config | step overshoot | estimate lag | braking on holds ≤ 1000 ERPM |
+|---|---|---|---|
+| 2026-12-05 stock: tracker Ki 30000, speed PID Kd 1e-4 | 17–25 % | 35–55 ms | 8–24 % |
+| baseline: tracker Ki 10000, speed PID 0.002 / 0.009 / 1e-4 | 112–149 % | 90–140 ms | ~0 |
+| R1: Ki 30000, Kd 0 | 52–114 % | 20–40 ms | 0–1.3 % |
+| R2: Ki 30000, Kd 1e-4, Kd filter 0.1 | 13–38 % | | 9–32 % |
+| **R3: Ki 30000, speed PID Ki 0.003, Kd 0** | 40–75 % | 20–45 ms | 0 |
+
+Ramped at 2.5 m/s² (what the stack sends with its limiter on), 150 ms window: R3 1000 ERPM
+3–17 %, 2000 2 %, 3000 0–3 %; baseline 43–54 %, 45 %, 33 %. A lower speed-PID Ki (0.0015, R4)
+scored within one count of R3. **Any Kd > 0 brings the low-speed braking chatter back, filtered
+or not.** R3 is on the car (`vesc_motor_20261219_r3.xml`; baseline saved as
+`vesc_motor_20261219_baseline.xml`, both in `Documents\f1tenth_bench_sweep\20261219\`).
+
+### Floor check on R3, `floorcheck_r3_135027`
+
+Normal launch (limiters on), straight passes at 0.5 and 1.0 m/s (two each) and 0.25 m/s (one).
+Tachometer overshoot 13–16 % (150 ms window); the same metric on the 2026-12-18 passes at Ki
+10000 was 80–96 %. Last second of each hold: tachometer 0.50 / 1.00–1.01 / 0.25 m/s for
+commands 0.50 / 1.00 / 0.25, VESC estimate within 1 % of the tachometer at all three (below
+~900 ERPM it used to read low). No cogging or braking heard. No camera data in this bag.
+
+### A2d redo on R3, `r3_tsteps_141437`
+
+Same launch settings as the morning A2d (limiters off), three passes each, 150 ms window;
+morning values in brackets.
+
+| cmd m/s | overshoot | t90 | first count | stop distance | last 1 s of the pass |
+|---|---|---|---|---|---|
+| 0.5 | 13–15 % (83–89) | 277–329 ms (162–200) | 38–48 ms (24–39) | 0.09 m (0.07–0.09) | 0.50 |
+| 1.0 | 16–20 % (68–71) | 309–316 ms (147–166) | 38–49 ms (22–54) | 0.20 m (0.15–0.20) | 1.02–1.03 |
+| 1.5 | 14–18 % (54–57) | 381–401 ms (163–164) | 45–49 ms (26–30) | 0.33 m (0.28–0.37) | 1.60–1.61, still settling |
+
+The rise is slower and the overshoot is gone. Peak motor current is 13–26 A, so the 29 A plateau
+of the morning is gone too (its cause was never identified). No faults. No camera data in this bag.
+
+### Afternoon straight passes with VSLAM: `vslam_passes_145859_145901`, `closing_passes_154628_154630`
+
+`speed_steps.py`, both on R3 with the limiter on:
+
+| bag | pass | s0 | gain vs VSLAM | gain vs tape |
+|---|---|---|---|---|
+| vslam_passes (14:59) | 0.5 m/s, 2.5 m | 0.5539 | 3688 | |
+| | 1.0 m/s, 2.5 m (started where the first ended) | 0.5547 | 3802 | |
+| closing (15:5x), approach from the left | 0.4 m/s, 4 m | 0.5469 | 3731 | 4023 (3.93 m) |
+| closing, approach from the right | 0.4 m/s, 4 m | 0.5463 | 3687 | 3892 (4.06 m) |
+
+- **The centre is not creeping one way; it wanders.** Through the day it read 0.5519 (morning
+  passes), 0.550–0.555 (morning flicks), 0.554 (14:59) and 0.5466 (about an hour later, after the
+  two mapping drives, both approach sides within 0.0006). Earlier: 0.5423 and 0.5476 on
+  2026-12-18. So a single offset is good to about ±0.004 servo (±0.2°) on any one drive.
+- VSLAM again reads distance ~6 % long (gain 3687–3802 against tape 3892–4023 and 3940
+  configured), as on 2026-12-18; calibrate speed on tape and tachometer only.
