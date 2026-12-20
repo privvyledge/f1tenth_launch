@@ -229,7 +229,7 @@ RECORD_TOPICS=(
   "$(ns_topic lidar/scan_filtered)"
 )
 [[ "$PUBLISHER" == ekf ]] && RECORD_TOPICS+=("$(ns_topic odometry/global)")
-[[ "$PUBLISHER" == pf ]] && RECORD_TOPICS+=("$(ns_topic pf/pose)")
+[[ "$PUBLISHER" == pf ]] && RECORD_TOPICS+=("$(ns_topic pf/pose)" "$(ns_topic pf/pose/odom)")
 
 # Once a second: CPU (from utime+stime deltas, % of one core) and RSS of one
 # node's process: a direct child of the launch process, found by its __node

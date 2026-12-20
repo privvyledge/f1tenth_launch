@@ -154,7 +154,7 @@ stickers:
 drives:
   - name: sfit
     placements:
-      - {sticker: 51, role: fit}     # 1  start on survey 51, NOT the parking spot (that is survey 66)
+      - {sticker: 51, role: fit}     # 1  survey 51, not the parking spot (survey 66): drive 66 -> 51 before the first START
       - {sticker: 53, role: fit}
       - {sticker: 75, role: check}
       - {sticker: 91, role: fit}
@@ -182,7 +182,7 @@ drives:
       - {sticker: 25, role: check}
       - {sticker: 71, role: check}
       - {sticker: 75, role: check}
-      - {sticker: 51, role: fit}     # 29 end, parking spot
+      - {sticker: 51, role: fit}     # 29 end on survey 51, then drive back to park on 66
 
 # (f) The label record. At each card line:
 #   1. get the rear-axle centre over the spot (roll it by hand, or teleop if the idle
