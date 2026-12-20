@@ -22,6 +22,10 @@
 #
 # All bags use the `drive` topic set from topic_sets.sh, so bags from one
 # session are interchangeable downstream.
+#
+# Localizing on the default map instead (AMCL owns map->odom, ekf_map runs so
+# the parking-spot seed is published on initialpose):
+#   GLOBAL_LOC=True MAP_TF=amcl ./25_drive_session.sh launch --max-speed 1.0
 
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -77,11 +81,12 @@ cmd_launch() {
   [[ "$skip_confirm" == yes ]] && export CONFIRM=yes
   confirm_unsafe "Driving session at max_speed=${max_speed} m/s. Keep the deadman in hand."
 
-  banner "launching teleop stack (local localization only, no SLAM, no Nav2)"
-  # Local localization only, exactly as 30_mapping_drive.sh does it. Maps are
-  # built offline from these bags, so nothing here needs a map: no map_server,
-  # no AMCL, no global EKF. The EKF owns odom->base_link, so every bag carries
-  # a usable odom TF and the offline SLAM run does not regenerate odometry.
+  banner "launching teleop stack (global localization ${GLOBAL_LOC:-False}, map->odom ${MAP_TF:-ekf}; no SLAM, no Nav2)"
+  # By default local localization only, exactly as 30_mapping_drive.sh does it.
+  # Maps are built offline from these bags, so nothing needs a global localizer.
+  # The EKF owns odom->base_link, so every bag carries a usable odom TF and the
+  # offline SLAM run does not regenerate odometry. GLOBAL_LOC=True adds ekf_map
+  # (and with it the initialpose seed); MAP_TF picks who broadcasts map->odom.
   setsid nohup ros2 launch f1tenth_launch teleop.launch.py \
       use_f1tenth_namespace:=True \
       f1tenth_namespace:="$NS" \
@@ -92,8 +97,8 @@ cmd_launch() {
       launch_joystick:=True \
       launch_localization:=True \
       launch_local_localization:=True \
-      launch_global_localization:=False \
-      map_tf_publisher:=ekf \
+      launch_global_localization:="${GLOBAL_LOC:-False}" \
+      map_tf_publisher:="${MAP_TF:-ekf}" \
       odom_tf_publisher:=ekf \
       localize_isaac_vslam_on_startup:="$VSLAM_LOCALIZE_ON_STARTUP" \
       launch_command_gate:=True \
