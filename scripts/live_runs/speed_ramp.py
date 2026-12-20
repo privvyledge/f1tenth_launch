@@ -3,7 +3,9 @@
 
 Line up the car, then hold R1 to start each ramp. Keep holding through the
 rise and fall, then release to arm the next ramp. Releasing R1 during a ramp
-commands zero and repeats that ramp on the next hold.
+commands zero and repeats that ramp on the next hold, unless the release comes
+on the way down with the command already below --done-below: the car has
+stopped by then, so the ramp counts as complete.
 
 Run against an already-running stack with this script as the sole publisher
 on ``<ns>/drive``. Each ramp attempt is appended to --log.
@@ -22,6 +24,12 @@ def ramp_speed(t, peak, ramp):
     if t <= 0 or t >= 2 * ramp:
         return 0.0
     return peak * (min(t, 2 * ramp - t) / ramp)
+
+
+def done_on_release(t, peak, ramp, done_below):
+    """True when a release at elapsed time t still leaves a complete ramp:
+    past the peak, with the commanded speed magnitude below done_below."""
+    return t >= ramp and abs(ramp_speed(t, peak, ramp)) < done_below
 
 
 def wait(node, cond, warn_every=10.0):
@@ -49,6 +57,9 @@ def main():
     ap.add_argument('--arm-hold', type=float, default=1.0,
                     help='seconds of continuous deadman hold before a ramp starts')
     ap.add_argument('--rate', type=float, default=40.0, help='drive publish rate, Hz')
+    ap.add_argument('--done-below', type=float, default=0.03,
+                    help='a release on the way down below this command (m/s) completes the ramp; '
+                         'keep it under the measured drop speed (0.042-0.045 m/s on 2026-12-19)')
     ap.add_argument('--log', required=True)
     ap.add_argument('--label', default='ramp')
     ap.add_argument('--print-only', action='store_true', help='print the plan and speed profile')
@@ -69,6 +80,8 @@ def main():
         ap.error('--arm-hold must be nonnegative and finite')
     if not math.isfinite(args.rate) or args.rate <= 0:
         ap.error('--rate must be positive and finite')
+    if not math.isfinite(args.done_below) or args.done_below < 0:
+        ap.error('--done-below must be nonnegative and finite')
 
     ns = args.ns.rstrip('/')
     plan = [('fwd', 'forward', args.peak)] * args.forward
@@ -175,6 +188,8 @@ def main():
                 node.set((0.0, args.steer))
                 t1 = time.time()
                 elapsed = time.monotonic() - start
+                if not completed and done_on_release(elapsed, peak, args.ramp, args.done_below):
+                    completed = 1
                 time.sleep(1.0)
                 node.set(None)
                 log.writerow([args.label, i + 1, direction, f'{args.peak:.3f}', f'{args.ramp:.3f}',

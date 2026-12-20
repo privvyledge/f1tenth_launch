@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from speed_ramp import ramp_speed
+from speed_ramp import done_on_release, ramp_speed
 
 
 SCRIPT = Path(__file__).with_name('speed_ramp.py')
@@ -56,3 +56,29 @@ def test_print_only_without_ros(tmp_path):
     assert rows[10].split() == ['10', '0.400', '-0.400']
     assert rows[20].split() == ['20', '0.000', '0.000']
     assert not log.exists()
+
+
+@pytest.mark.parametrize(('t', 'expected'), [
+    (19.97, True),    # the 2026-12-19 release: car long stopped
+    (19.3, True),     # command 0.028 m/s, under the 0.03 default
+    (19.2, False),    # command 0.032 m/s, the car may still be rolling
+    (10.0, False),    # at the peak
+    (0.3, False),     # command 0.012 m/s but on the way up
+])
+def test_done_on_release(t, expected):
+    assert done_on_release(t, 0.4, 10.0, 0.03) is expected
+
+
+def test_done_on_release_reverse():
+    assert done_on_release(19.5, -0.4, 10.0, 0.03)
+    assert not done_on_release(15.0, -0.4, 10.0, 0.03)
+
+
+def test_done_below_refused(tmp_path):
+    log = tmp_path / 'ramps.csv'
+    result = subprocess.run(
+        [sys.executable, '-I', '-S', str(SCRIPT), '--done-below', '-0.1', '--log', str(log)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2
+    assert '--done-below must be nonnegative and finite' in result.stderr
