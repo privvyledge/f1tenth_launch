@@ -60,6 +60,10 @@ def read_initial_pose(params_file_path):
     return None
 
 
+# particle_filter ray caster (range_method) -> the rangelib_variant to run it with.
+PF_RANGELIB_VARIANTS = {'rmgpu': 2, 'pcddt': 4, 'cddt': 4, 'rm': 1, 'bl': 1}
+
+
 def launch_setup(context, *args, **kwargs):
     # Get path to files and directories
     nav2_pkg_prefix = get_package_share_directory('nav2_bringup')
@@ -97,6 +101,7 @@ def launch_setup(context, *args, **kwargs):
     launch_ekf_map = LaunchConfiguration('launch_ekf_map', default=False)
     launch_particle_filter = LaunchConfiguration('launch_particle_filter', default=False)
     particle_filter_config = LaunchConfiguration('particle_filter_config', default=particle_filter_config_file)
+    pf_range_method = LaunchConfiguration('pf_range_method', default='')
     odom_frequency = LaunchConfiguration('odom_frequency', default=60.0)  # matches the camera / VSLAM rate
     map_frequency = LaunchConfiguration('map_frequency', default=10.0)
     launch_rtabmap_localizer = LaunchConfiguration('launch_rtabmap_localizer', default=False)
@@ -188,6 +193,13 @@ def launch_setup(context, *args, **kwargs):
             'particle_filter_config',
             default_value=particle_filter_config,
             description='Path to particle filter config file'
+    )
+    pf_range_method_la = DeclareLaunchArgument(
+            'pf_range_method',
+            default_value=pf_range_method,
+            description='Particle filter ray caster: rmgpu, pcddt, cddt, rm or bl. '
+                        'Empty (default): rmgpu when use_gpu is True, else pcddt. '
+                        'Set it to run rmgpu without the rest of the GPU stack (Isaac VSLAM).'
     )
     odom_frequency_la = DeclareLaunchArgument(
             'odom_frequency',
@@ -376,6 +388,13 @@ def launch_setup(context, *args, **kwargs):
     map_file_str = map_file.perform(context)
     use_composition_str = use_composition.perform(context)
     use_gpu_str = use_gpu.perform(context)
+    # Ray backend: rmgpu needs the CUDA build of range_libc, so the CPU path defaults to pcddt.
+    pf_range_method_str = (pf_range_method.perform(context)
+                           or ('rmgpu' if use_gpu_str.lower() == 'true' else 'pcddt'))
+    if pf_range_method_str not in PF_RANGELIB_VARIANTS:
+        raise ValueError(f"pf_range_method must be one of {', '.join(PF_RANGELIB_VARIANTS)}, "
+                         f"or empty (got '{pf_range_method_str}')")
+    pf_rangelib_variant = PF_RANGELIB_VARIANTS[pf_range_method_str]
     use_sim_time_str = use_sim_time.perform(context)
     container_name_str = container_name.perform(context)
     attach_to_shared_component_container_str = attach_to_shared_component_container.perform(context)
@@ -1132,9 +1151,8 @@ def launch_setup(context, *args, **kwargs):
                         'use_sim_time': use_sim_time,
                         'scan_qos_reliability': 'best_effort',
                         'odom_qos_reliability': 'best_effort',
-                        # Ray backend: rmgpu requires range_libc CUDA build; fall back to pcddt on CPU
-                        'range_method': 'rmgpu' if use_gpu_str.lower() == 'true' else 'pcddt',
-                        'rangelib_variant': 2 if use_gpu_str.lower() == 'true' else 4,
+                        'range_method': pf_range_method_str,
+                        'rangelib_variant': pf_rangelib_variant,
                         # Frame IDs come from launch args so they stay here
                         'global_frame_id': 'map',
                         'base_frame_id': base_frame,
@@ -1295,6 +1313,10 @@ def launch_setup(context, *args, **kwargs):
         launch_realsense_splitter_node_la,
         launch_particle_filter_la,
         particle_filter_config_la,
+        pf_range_method_la,
+        LogInfo(condition=IfCondition(launch_particle_filter),
+                msg=f'[localization] particle_filter ray caster: range_method '
+                    f'{pf_range_method_str}, rangelib_variant {pf_rangelib_variant}'),
         particle_filter_node,
         # laser_scan_matcher_node
     ]

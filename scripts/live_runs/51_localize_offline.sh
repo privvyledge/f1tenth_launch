@@ -13,6 +13,9 @@
 #   --pf-seed <n>      particle_filter RNG seed, for repeat runs (default: the
 #                      config's, -1 = random). Written into a copy of the config
 #                      next to the output bag; the original is not touched.
+#   --pf-range-method <m>  particle_filter ray caster: rmgpu (what the car runs;
+#                      needs the CUDA build of range_libc), pcddt, cddt, rm or bl.
+#                      Default pcddt, because this launches with use_gpu:=False.
 #   --map-frequency    ekf_map update/publish rate, Hz (default 30.0; only
 #                      meaningful with --publisher ekf). localization.launch.py
 #                      defaults this to 10.0, which is BELOW the 30 Hz
@@ -101,6 +104,7 @@ LAUNCH_ONLY=0
 AMCL_PARAMS_OVERRIDE=""
 PF_CONFIG=""
 PF_SEED=""
+PF_RANGE_METHOD=""
 
 while (( $# )); do
   case "$1" in
@@ -116,10 +120,11 @@ while (( $# )); do
     --params)     AMCL_PARAMS_OVERRIDE="$2"; shift ;;
     --pf-config)  PF_CONFIG="$2"; shift ;;
     --pf-seed)    PF_SEED="$2"; shift ;;
+    --pf-range-method) PF_RANGE_METHOD="$2"; shift ;;
     --keep-vslam) KEEP_VSLAM=1 ;;
     --no-vslam)   NO_VSLAM=1 ;;
     --launch-only) LAUNCH_ONLY=1 ;;
-    -h|--help)    sed -n '2,50p' "$0"; exit 0 ;;
+    -h|--help)    sed -n '2,53p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
@@ -134,7 +139,12 @@ case "$PUBLISHER" in
   amcl|ekf|pf) ;;
   *) die "--publisher must be amcl, ekf or pf (got '$PUBLISHER')" ;;
 esac
-[[ -n "$PF_SEED$PF_CONFIG" && "$PUBLISHER" != pf ]] && die "--pf-seed/--pf-config need --publisher pf"
+[[ -n "$PF_SEED$PF_CONFIG$PF_RANGE_METHOD" && "$PUBLISHER" != pf ]] && \
+  die "--pf-seed/--pf-config/--pf-range-method need --publisher pf"
+case "$PF_RANGE_METHOD" in
+  ''|rmgpu|pcddt|cddt|rm|bl) ;;
+  *) die "--pf-range-method must be rmgpu, pcddt, cddt, rm or bl (got '$PF_RANGE_METHOD')" ;;
+esac
 
 BAGNAME="$(basename "${BAG%/}")"
 [[ -z "$OUT" ]] && OUT="loc_${BAGNAME}"
@@ -174,6 +184,7 @@ printf '  %-16s %s\n' \
   "seed yaw"   "$INIT_YAW rad" \
   "amcl params" "$([[ "$PUBLISHER" == pf ]] && echo 'n/a (pf)' || echo "$AMCL_PARAMS")" \
   "pf params"  "${PF_PARAMS:-n/a}${PF_SEED:+ (seed $PF_SEED)}" \
+  "pf rays"    "$([[ "$PUBLISHER" == pf ]] && echo "${PF_RANGE_METHOD:-pcddt (default)}" || echo n/a)" \
   "output"     "$OUT_DIR"
 
 [[ -e "$OUT_DIR" ]] && die "output bag already exists: $OUT_DIR"
@@ -288,7 +299,8 @@ banner "launching localizer (no sensors, no vehicle)"
 # amcl: section) AMCL silently runs on library defaults, subscribes to /scan,
 # and never localizes while looking perfectly healthy.
 #
-# use_gpu:=False keeps Isaac VSLAM out — its odometry comes from the bag.
+# use_gpu:=False keeps Isaac VSLAM out — its odometry comes from the bag. It also
+# puts particle_filter on the CPU ray caster unless --pf-range-method is given.
 # Every odometry source here is off: the bag already carries odom->base_link.
 ros2 launch f1tenth_launch localization.launch.py \
     use_namespace:=True \
@@ -307,6 +319,7 @@ ros2 launch f1tenth_launch localization.launch.py \
     launch_rtabmap_localizer:=False \
     launch_particle_filter:="$([[ "$PUBLISHER" == pf ]] && echo True || echo False)" \
     ${PF_PARAMS:+particle_filter_config:="$PF_PARAMS"} \
+    ${PF_RANGE_METHOD:+pf_range_method:="$PF_RANGE_METHOD"} \
     launch_pointcloud_odometry:=False \
     launch_rgbd_odometry:=False \
     launch_stereo_odometry:=False \

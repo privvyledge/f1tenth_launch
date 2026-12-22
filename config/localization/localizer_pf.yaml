@@ -75,6 +75,7 @@
     # localization.launch.py based on the use_gpu arg:
     #   GPU path → range_method: rmgpu,  rangelib_variant: 2
     #   CPU path → range_method: pcddt,  rangelib_variant: 4
+    # or on pf_range_method when that arg is set (e.g. rmgpu with use_gpu False).
     # Values here serve as documentation / standalone fallback.
     # Other valid methods: cddt, rm, glt, bl
     # ---------------------------------------------------------------------------
