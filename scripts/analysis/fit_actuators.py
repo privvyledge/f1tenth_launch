@@ -68,10 +68,11 @@ except ImportError:  # pragma: no cover - depends on the ROS environment
 # quoted from an older run must be recomputed, not carried over.
 #
 # For a bag recorded with other values, pass --cfg-speed-gain, --cfg-steer-gain
-# and --cfg-steer-offset. Before 2026-12-18 the car ran 3750 and 0.56.
+# and --cfg-steer-offset. The offset was 0.550 until 2026-12-23; before
+# 2026-12-18 the car ran 3750 and 0.56.
 CFG_SPEED_GAIN = 3940.0
 CFG_STEER_GAIN = -1.1448
-CFG_STEER_OFFSET = 0.550
+CFG_STEER_OFFSET = 0.558
 CFG_SERVO_MIN = 0.08
 CFG_SERVO_MAX = 0.92
 

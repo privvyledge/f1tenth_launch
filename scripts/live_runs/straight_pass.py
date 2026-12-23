@@ -54,8 +54,8 @@ from sensor_msgs.msg import Joy
 
 CFG_GAIN = -1.1448    # steering_angle_to_servo_gain in config/vehicle/vesc.yaml
 # steering_angle_to_servo_offset: must match the vesc.yaml the stack loaded
-# (0.545 from 2026-12-18, 0.56 before that)
-CFG_OFFSET = 0.550
+# (0.550 from 2026-12-19, 0.545 from 2026-12-18, 0.56 before that)
+CFG_OFFSET = 0.558
 
 
 class Driver(Node):

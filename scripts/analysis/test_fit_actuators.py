@@ -74,7 +74,7 @@ def test_rate_limit_is_compared_in_command_units(monkeypatch):
         cmd = [(k * 10_000_000, SimpleNamespace(drive=SimpleNamespace(
             speed=dv * (k >= 1), steering_angle=dd * (k >= 1)))) for k in range(2)]
         erpm = [(10_000_000, SimpleNamespace(data=3940 * dv + 50))]
-        servo = [(10_000_000, SimpleNamespace(data=0.55 - 1.1448 * dd - 0.01))]
+        servo = [(10_000_000, SimpleNamespace(data=cdt.DEF_STEER_OFFSET - 1.1448 * dd - 0.01))]
         monkeypatch.setattr(cdt, 'read_topics', lambda bag, wanted: {
             t: cmd if t.endswith('ackermann_cmd') else erpm if 'motor' in t else servo
             for t in wanted})

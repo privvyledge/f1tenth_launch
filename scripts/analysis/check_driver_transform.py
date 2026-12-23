@@ -48,12 +48,12 @@ except ImportError:  # pragma: no cover - depends on the ROS environment
 
 # Defaults mirror the current config/vehicle/vesc.yaml, and
 # launch/vehicle/vehicle.launch.py for the rate limits. Pass the values a bag was
-# recorded with if they differ: before 2026-12-18 the car ran 3750 and 0.56, and
-# before 2026-08-07 a steering gain of -1.4.
+# recorded with if they differ: the offset was 0.550 until 2026-12-23, before
+# 2026-12-18 the car ran 3750 and 0.56, and before 2026-08-07 a steering gain of -1.4.
 DEF_SPEED_GAIN = 3940.0
 DEF_SPEED_OFFSET = 0.0
 DEF_STEER_GAIN = -1.1448
-DEF_STEER_OFFSET = 0.550
+DEF_STEER_OFFSET = 0.558
 DEF_SERVO_MIN = 0.08
 DEF_SERVO_MAX = 0.92
 DEF_MAX_ACCEL = 2.5      # m/s^2

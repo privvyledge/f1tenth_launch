@@ -54,8 +54,13 @@
     # 2026-12-19 passes and flicks read 0.5466-0.554 through one day, wandering rather
     # than creeping one way; set to 0.550, the middle of that day. One value holds to
     # about +/-0.004 (+/-0.2 deg) per drive, so analyses should fit the centre per bag.
+    # 2026-12-23 floor tests at 0.550 (straights, taped circles, steering steps to 0.298 rad): the
+    # car steered left of the command everywhere, 0.20 deg on straights, 0.4 / 1.0 deg in left /
+    # right turns, so no single offset zeroes both. 0.558 leaves straights 0.20 deg to the right
+    # and lowers every turn error (predicted from those bags). From 0.562 up, -0.314 rad would
+    # pass servo_max.
     steering_angle_to_servo_gain: -1.1448 # was -1.4 (unmeasured, from another car)
-    steering_angle_to_servo_offset: 0.550 # 0.545 from 2026-12-18; 0.56 inherited before that
+    steering_angle_to_servo_offset: 0.558 # 0.550 from 2026-12-19, 0.545 from 2026-12-18, 0.56 inherited before that
 
     port: "/dev/sensors/vesc"
     duty_cycle_min: 0.0
