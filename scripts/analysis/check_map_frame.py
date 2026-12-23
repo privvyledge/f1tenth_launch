@@ -174,6 +174,8 @@ def main():
     args = ap.parse_args()
 
     mo, ob, amcl = collect(args.bag, args.ns)
+    if len(mo):
+        mo = mo[np.argsort(mo[:, 0], kind="stable")]
 
     if args.skip > 0 and len(mo):
         keep = (mo[:, 0] - mo[0, 0]) >= args.skip
@@ -183,6 +185,8 @@ def main():
               f"{dropped + len(mo)} map->odom samples")
         if len(mo) == 0:
             sys.exit("  --skip dropped every sample")
+        # the path, closure and map figures leave the same seconds out
+        ob = ob[ob[:, 0] >= mo[0, 0]] if len(ob) else ob
 
     print(f"== {os.path.basename(args.bag.rstrip('/'))}")
     if len(ob) == 0:

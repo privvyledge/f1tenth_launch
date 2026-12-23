@@ -3,13 +3,17 @@
 
     python3 cam1_heading_check.py still_stop_fits.csv cam1_truth.csv [--offset 0.1265]
 
+The first argument is either CSV that ``still_stop_fits.py`` writes: the ``--out`` one, or
+``receipt_rows.csv`` from ``--protocol``.
+
 The held-out drive stops still on stickers, and ``still_stop_fits.py`` fits each
 stop's map pose from the lidar alone (millimetre position, sub-degree yaw). When
 the car drives STRAIGHT from one stop to the next, its heading along the leg is
 the direction of the chord between the two fitted positions. Over a leg of a
 metre or more, millimetre end points pin that direction to a small fraction of a
 degree, which no odometry or localizer does. A leg counts as straight when both
-stops' own fitted yaws lie within --max-stop-dev of the chord.
+stops' own fitted yaws lie within --max-stop-dev of the chord. In a protocol CSV a leg
+joins consecutive placements of one drive, so none spans a placement without a gated fit.
 
 For every straight leg this reports the error of cam1's heading (the ``yaw``
 column of ``cam1_truth.py`` output) against the chord, over the samples between
@@ -38,14 +42,31 @@ def wrap(a):
 
 
 def load_fits(path):
+    """Usable stops in time order. ``drive`` and ``line`` are None outside a protocol CSV."""
     out = []
     with open(path) as fh:
-        for r in csv.DictReader(fh):
-            if r['valid'] not in ('1', 'True', 'true'):
+        rd = csv.DictReader(fh)
+        cols = rd.fieldnames or []
+        protocol = 'gated' in cols
+        if not protocol and 'valid' not in cols:
+            sys.exit(f'{path}: neither a still_stop_fits.py --out CSV nor a receipt_rows.csv')
+        ok, start, end = (('gated', 'window_start', 'window_end') if protocol else
+                          ('valid', 't_start', 't_end'))
+        for r in rd:
+            if r[ok] not in ('1', 'True', 'true'):
                 continue
-            out.append({k: float(r[k]) for k in ('t_start', 't_end', 'x', 'y', 'yaw_deg')}
-                       | {'stop': r['stop'], 'sticker': r.get('sticker', '')})
+            out.append({k: float(r[k]) for k in ('x', 'y', 'yaw_deg')}
+                       | {'t_start': float(r[start]), 't_end': float(r[end]),
+                          'stop': f'{r["drive"]}:{r["line"]}' if protocol else r['stop'],
+                          'drive': r['drive'] if protocol else None,
+                          'line': int(r['line']) if protocol else None,
+                          'sticker': r.get('sticker', '')})
     return sorted(out, key=lambda f: f['t_start'])
+
+
+def consecutive(a, b):
+    """Whether the car drove from stop a straight on to stop b, as far as the CSV can tell."""
+    return a['drive'] == b['drive'] and (a['line'] is None or b['line'] == a['line'] + 1)
 
 
 def load_cam(path):
@@ -61,7 +82,7 @@ def load_cam(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('fits', help='still_stop_fits.py --out CSV')
+    ap.add_argument('fits', help='still_stop_fits.py --out CSV, or receipt_rows.csv from --protocol')
     ap.add_argument('cam', help='cam1_truth.py --out CSV (t,x,y,yaw)')
     ap.add_argument('--offset', type=float, default=0.1265,
                     help='cam1 point ahead of base_link, m (default 0.1265)')
@@ -89,6 +110,9 @@ def main():
     print('\nlegs between consecutive stops:')
     pooled = []
     for a, b in zip(fits, fits[1:]):
+        if not consecutive(a, b):
+            print(f'  stop {a["stop"]}->{b["stop"]}: not consecutive placements, skipped')
+            continue
         dx, dy = b['x'] - a['x'], b['y'] - a['y']
         L = math.hypot(dx, dy)
         chord = math.atan2(dy, dx)

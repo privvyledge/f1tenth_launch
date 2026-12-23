@@ -45,6 +45,10 @@ def yaw_of(q):
                       1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
+def stamp_ns(s):
+    return s.sec * 1_000_000_000 + s.nanosec
+
+
 def open_reader(path):
     meta = yaml.safe_load(open(os.path.join(path, "metadata.yaml")))
     info = meta["rosbag2_bagfile_information"]
@@ -59,7 +63,7 @@ def open_reader(path):
 
 
 def read_map_odom(loc_bag, ns):
-    """map->odom from the localization bag, as (stamp_s, x, y, yaw, TransformStamped)."""
+    """map->odom from the localization bag, as (stamp_ns, x, y, yaw, TransformStamped)."""
     reader, types = open_reader(loc_bag)
     reader.set_filter(rosbag2_py.StorageFilter(topics=[f"/{ns}/tf"]))
     out = []
@@ -69,8 +73,8 @@ def read_map_odom(loc_bag, ns):
         for tr in msg.transforms:
             if (tr.header.frame_id.lstrip("/"), tr.child_frame_id.lstrip("/")) \
                     == ("map", "odom"):
-                s = tr.header.stamp.sec + tr.header.stamp.nanosec * 1e-9
-                out.append((s, tr.transform.translation.x, tr.transform.translation.y,
+                out.append((stamp_ns(tr.header.stamp),
+                            tr.transform.translation.x, tr.transform.translation.y,
                             yaw_of(tr.transform.rotation), tr))
     out.sort(key=lambda r: r[0])
     return out
@@ -81,17 +85,35 @@ def read_amcl_cov(loc_bag, ns):
     try:
         reader.set_filter(rosbag2_py.StorageFilter(topics=[f"/{ns}/amcl_pose"]))
     except Exception:
-        return np.empty((0, 4))
-    rows = []
+        return [], []
+    stamps, blocks = [], []
     while reader.has_next():
         topic, data, _ = reader.read_next()
         if topic != f"/{ns}/amcl_pose":
             continue
         m = deserialize_message(data, get_message(types[topic]))
         c = np.asarray(m.pose.covariance).reshape(6, 6)
-        rows.append((m.header.stamp.sec + m.header.stamp.nanosec * 1e-9,
-                     c[0, 0], c[1, 1], c[5, 5]))
-    return np.array(rows) if rows else np.empty((0, 4))
+        stamps.append(stamp_ns(m.header.stamp))
+        blocks.append(c[np.ix_((0, 1, 5), (0, 1, 5))])
+    return stamps, blocks
+
+
+def map_covariance(src_cov, dth, amcl_block):
+    """Row-major 6x6 pose covariance in the map frame.
+
+    The x-y-yaw block is AMCL's own, whole. Without an AMCL fix yet it is the source
+    odometry's block rotated by map->odom, which leaves out the localizer's error.
+    z, roll and pitch keep the source variances; nothing correlates with them.
+    """
+    src = np.asarray(src_cov, float).reshape(6, 6)
+    if amcl_block is None:
+        c, s = math.cos(dth), math.sin(dth)
+        rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        amcl_block = rot @ src[np.ix_((0, 1, 5), (0, 1, 5))] @ rot.T
+    out = np.zeros((6, 6))
+    out[(2, 3, 4), (2, 3, 4)] = src[(2, 3, 4), (2, 3, 4)]
+    out[np.ix_((0, 1, 5), (0, 1, 5))] = amcl_block
+    return out.ravel().tolist()
 
 
 def main():
@@ -110,10 +132,11 @@ def main():
     mo = read_map_odom(args.localization, ns)
     if not mo:
         raise SystemExit("no map->odom in the localization bag — localize first")
-    cov = read_amcl_cov(args.localization, ns)
+    cov_t, cov = read_amcl_cov(args.localization, ns)
     mo_t = np.array([r[0] for r in mo])
-    print(f"map->odom: {len(mo)} transforms, "
-          f"{mo_t[0]:.3f} .. {mo_t[-1]:.3f} ({mo_t[-1]-mo_t[0]:.1f} s)")
+    longest = float(np.diff(mo_t).max()) * 1e-9 if len(mo_t) > 1 else 0.0
+    print(f"map->odom: {len(mo)} transforms, {mo_t[0] * 1e-9:.3f} .. {mo_t[-1] * 1e-9:.3f} "
+          f"({(mo_t[-1] - mo_t[0]) * 1e-9:.1f} s), longest gap {longest:.2f} s")
 
     writer = rosbag2_py.SequentialWriter()
     writer.open(rosbag2_py.StorageOptions(uri=args.out, storage_id=args.storage),
@@ -127,27 +150,30 @@ def main():
     for s, _, _, _, tr in mo:
         m = TFMessage()
         m.transforms = [tr]
-        writer.write(f"/{ns}/tf", serialize_message(m), int(round(s * 1e9)))
+        writer.write(f"/{ns}/tf", serialize_message(m), s)
 
     # --- composed map->base_link at every source odometry/local stamp -------
     reader, types = open_reader(args.source)
     odom_topic = f"/{ns}/odometry/local"
     reader.set_filter(rosbag2_py.StorageFilter(topics=[odom_topic]))
     n = 0
-    stale = 0
+    outside = 0
+    first = last = None
     while reader.has_next():
         topic, data, t_recv = reader.read_next()
         src = deserialize_message(data, get_message(types[topic]))
-        s = src.header.stamp.sec + src.header.stamp.nanosec * 1e-9
+        s = stamp_ns(src.header.stamp)
+        # Outside the localizer's own span there is no map pose to give: holding
+        # the nearest transform would invent one, and tf2 refuses the same lookup.
+        if s < mo_t[0] or s > mo_t[-1]:
+            outside += 1
+            continue
 
         # Zero-order hold: map->odom is piecewise constant between localizer
         # updates, so the correct value at stamp s is the last one published at
         # or before s. Interpolating between two corrections would invent a
         # motion the localizer never reported.
         i = int(np.searchsorted(mo_t, s, side="right")) - 1
-        if i < 0:
-            stale += 1
-            i = 0
         _, dx, dy, dth, _ = mo[i]
 
         c, sn = math.cos(dth), math.sin(dth)
@@ -168,20 +194,21 @@ def main():
         # rotation leaves it unchanged — copy it through rather than rotating it.
         out.twist = src.twist
 
-        pc = list(src.pose.covariance)
-        if len(cov):
-            j = int(np.searchsorted(cov[:, 0], s, side="right")) - 1
-            if j >= 0:
-                pc[0], pc[7], pc[35] = cov[j, 1], cov[j, 2], cov[j, 3]
-        out.pose.covariance = pc
+        j = int(np.searchsorted(cov_t, s, side="right")) - 1
+        out.pose.covariance = map_covariance(src.pose.covariance, dth, cov[j] if j >= 0 else None)
 
         writer.write(f"/{ns}/pose_map", serialize_message(out), t_recv)
         n += 1
+        first = s if first is None else first
+        last = s
 
     del writer
+    if not n:
+        raise SystemExit("no odometry/local message lies inside the map->odom span")
+    rate = (n - 1) / max((last - first) * 1e-9, 1e-9)
     print(f"pose_map: {n} messages written"
-          + (f"  ({stale} before the first map->odom, held at the first value)"
-             if stale else ""))
+          + (f"  ({outside} left out: before the first or after the last map->odom)"
+             if outside else ""))
 
     readme = args.out.rstrip("/") + ".README.md"
     with open(readme, "w") as f:
@@ -220,7 +247,16 @@ original.
 
 ## Rate
 
-`pose_map` follows `odometry/local`: 30 Hz across the whole run.
+`pose_map` follows `odometry/local`: {rate:.1f} Hz over the span the localizer covers.
+{outside} source messages before the first or after the last `map` -> `odom` have no
+map pose and were left out. The longest gap between two `map` -> `odom` transforms is
+{longest:.2f} s; the earlier one is held across it.
+
+## Covariance
+
+The x, y and yaw block is AMCL's at its last update, whole. It does not grow between
+updates. Before AMCL's first fix it is the source odometry's block rotated into `map`,
+which leaves out the localizer's own error.
 """)
     print(f"README: {readme}")
 

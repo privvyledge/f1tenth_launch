@@ -7,15 +7,18 @@ Checks the things the consumer cannot check for us, and that would be silent
 failures on our side:
 
 1. **Stamps are byte-exact.** Every `pose_map` header stamp must equal, sec and
-   nanosec, the `odometry/local` stamp it came from. The cross-machine camera
-   merge is on header stamp, so a re-stamp is the one defect that would destroy
-   the deliverable while every plot still looked right.
+   nanosec, the `odometry/local` stamp it came from, with one message for every
+   source message inside the map->odom span and none outside it. The cross-machine
+   camera merge is on header stamp, so a re-stamp is the one defect that would
+   destroy the deliverable while every plot still looked right.
 2. **The two delivered shapes agree.** `pose_map` should equal the composition
    of the delivered `map->odom` with the source `odom->base_link`. If they
-   disagree, one of them is wrong and the consumer picks a coin.
+   disagree, in position or in yaw, one of them is wrong and the consumer picks a
+   coin. A bag with no map->odom fails.
 3. **Rate over the whole run** clears their >=20 Hz requirement.
 4. **Ordering and monotonicity** — a bag that is written out of order replays
    in a way no one expects.
+5. **Covariances are valid**: finite, symmetric and positive semidefinite.
 """
 
 import argparse
@@ -69,10 +72,10 @@ def main():
             der.append((m.header.stamp.sec, m.header.stamp.nanosec,
                         m.pose.pose.position.x, m.pose.pose.position.y,
                         yaw_of(m.pose.pose.orientation), m.header.frame_id,
-                        m.child_frame_id, t))
+                        m.child_frame_id, t, np.asarray(m.pose.covariance).reshape(6, 6)))
         else:
             for tr in m.transforms:
-                mo.append((tr.header.stamp.sec + tr.header.stamp.nanosec * 1e-9,
+                mo.append((tr.header.stamp.sec * 1_000_000_000 + tr.header.stamp.nanosec,
                            tr.transform.translation.x, tr.transform.translation.y,
                            yaw_of(tr.transform.rotation),
                            tr.header.frame_id.lstrip("/"),
@@ -94,6 +97,16 @@ def main():
     else:
         print("  ok: pose_map is map -> base_link (base_link == rear axle)")
 
+    if not mo or not der:
+        print("  FAIL: no map->odom or no pose_map, so nothing can be checked")
+        print("VERDICT: FAIL")
+        return 1
+    mo.sort(key=lambda e: e[0])
+    t0, t1 = mo[0][0], mo[-1][0]
+    total = len(src)
+    src = [s for s in src if t0 <= s[0] * 1_000_000_000 + s[1] <= t1]
+    print(f"  source messages inside the map->odom span: {len(src)} of {total}")
+
     # 1. byte-exact stamps
     n = min(len(src), len(der))
     mism = sum(1 for i in range(n) if src[i][0] != der[i][0] or src[i][1] != der[i][1])
@@ -105,22 +118,25 @@ def main():
 
     # 2. the two shapes agree
     st = np.array([d[0] + d[1] * 1e-9 for d in der])
-    if mo:
-        mo.sort()
+    if n:
         mt = np.array([e[0] for e in mo])
-        j = np.clip(np.searchsorted(mt, st, side="right") - 1, 0, len(mt) - 1)
-        dx = np.array([mo[k][1] for k in j]); dy = np.array([mo[k][2] for k in j])
-        dth = np.array([mo[k][3] for k in j])
-        sx = np.array([s[2] for s in src[:n]]); sy = np.array([s[3] for s in src[:n]])
-        c, s_ = np.cos(dth[:n]), np.sin(dth[:n])
-        ex = dx[:n] + c * sx - s_ * sy - np.array([d[2] for d in der[:n]])
-        ey = dy[:n] + s_ * sx + c * sy - np.array([d[3] for d in der[:n]])
-        d = np.hypot(ex, ey)
-        if d.max() > 1e-6:
-            print(f"  FAIL: pose_map and tf disagree by up to {d.max()*1000:.3f} mm")
+        dt_ns = np.array([d[0] * 1_000_000_000 + d[1] for d in der[:n]])
+        j = np.clip(np.searchsorted(mt, dt_ns, side="right") - 1, 0, len(mt) - 1)
+        dx, dy, dth = np.array([mo[k][1:4] for k in j]).T
+        sx, sy, sth = np.array([s[2:5] for s in src[:n]]).T
+        px, py, pth = np.array([d[2:5] for d in der[:n]]).T
+        c, s_ = np.cos(dth), np.sin(dth)
+        d = np.hypot(dx + c * sx - s_ * sy - px, dy + s_ * sx + c * sy - py)
+        a = dth + sth - pth
+        a = np.abs(np.arctan2(np.sin(a), np.cos(a)))
+        # not <=, so a NaN fails
+        if not (d.max() <= 1e-6 and a.max() <= 1e-6):
+            print(f"  FAIL: pose_map and tf disagree by up to {d.max()*1000:.3f} mm, "
+                  f"{math.degrees(a.max()):.4f} deg")
             ok = False
         else:
-            print(f"  ok: pose_map == tf o odom->base_link (max {d.max()*1e9:.1f} nm)")
+            print(f"  ok: pose_map == tf o odom->base_link (max {d.max()*1e9:.1f} nm, "
+                  f"{math.degrees(a.max()):.1e} deg)")
 
     # 3. rate, 4. ordering
     dt = np.diff(st)
@@ -138,6 +154,14 @@ def main():
         print("  FAIL: bag write timestamps out of order"); ok = False
     else:
         print("  ok: bag timestamps in order")
+
+    # 5. covariances
+    bad = sum(1 for d in der if not np.isfinite(d[8]).all() or not np.allclose(d[8], d[8].T)
+              or np.linalg.eigvalsh(d[8])[0] < -1e-9 * max(1.0, np.abs(d[8]).max()))
+    if bad:
+        print(f"  FAIL: {bad} pose_map covariances are not valid"); ok = False
+    else:
+        print("  ok: every covariance is finite, symmetric and positive semidefinite")
 
     print("VERDICT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1

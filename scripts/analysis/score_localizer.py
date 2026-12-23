@@ -22,7 +22,8 @@ never borrows anything from the filter under test.
 What is reported, per run:
 
 * position error at the truth point: mean, p95, and the share inside --bar
-  (126 mm), over every composed map->base_link pose after the seed
+  (126 mm), over every composed map->base_link pose after the seed that has
+  truth on both sides of it (``scored %`` says how many do)
 * yaw error: mean and p95 of |error|, where the truth has a heading
 * map->odom correction steps: max and p95, translation and yaw. Smoothness is
   what a controller downstream feels.
@@ -141,21 +142,26 @@ def load_truth(path):
 
 
 def truth_at(truth, t, max_gap):
-    """Truth (x, y, yaw) at times t; NaN where no truth sample lies within max_gap."""
+    """Truth (x, y, yaw) at times t, interpolated between the two samples around t.
+
+    NaN unless both of them lie within max_gap (or t is itself a sample time), so
+    nothing is interpolated across a gap in the truth."""
     out = np.full((len(t), 3), np.nan)
     tt = truth[:, 0]
     j = np.searchsorted(tt, t)
     j0, j1 = np.clip(j - 1, 0, len(tt) - 1), np.clip(j, 0, len(tt) - 1)
-    near = np.minimum(np.abs(tt[j0] - t), np.abs(tt[j1] - t)) <= max_gap
-    ok = near & (t >= tt[0]) & (t <= tt[-1])
-    for k in (1, 2):
-        out[ok, k - 1] = np.interp(t[ok], tt, truth[:, k])
+    j0 = np.where(np.abs(tt[j1] - t) < 1e-6, j1, j0)
+    j1 = np.where(np.abs(tt[j0] - t) < 1e-6, j0, j1)
+    ok = np.maximum(np.abs(tt[j0] - t), np.abs(tt[j1] - t)) <= max_gap
+    ok &= (tt[j0] <= t + 1e-6) & (tt[j1] >= t - 1e-6)      # nothing beyond either end
     # heading: only where both bracketing samples carry one, interpolated on the
     # short arc between them
     have = np.isfinite(truth[j0, 3]) & np.isfinite(truth[j1, 3])
     yk = ok & have
     span = tt[j1] - tt[j0]
     f = np.where(span > 0, (t - tt[j0]) / np.where(span > 0, span, 1), 0.0)
+    for k in (1, 2):
+        out[ok, k - 1] = (truth[j0, k] + f * (truth[j1, k] - truth[j0, k]))[ok]
     dy = np.arctan2(np.sin(truth[j1, 3] - truth[j0, 3]), np.cos(truth[j1, 3] - truth[j0, 3]))
     yi = truth[j0, 3] + f * dy
     out[yk, 2] = np.arctan2(np.sin(yi[yk]), np.cos(yi[yk]))
@@ -166,16 +172,32 @@ def offset_point(x, y, yaw, d):
     return x + d * np.cos(yaw), y + d * np.sin(yaw)
 
 
-def converge_time(t, e, t0, bar, settle):
-    """Seconds from t0 until e stays below bar for `settle` s; None if never."""
-    bad = e >= bar
+def converge_time(t, e, t0, bar, settle, max_gap):
+    """Seconds from t0 until e stays below bar for `settle` s; None if never.
+
+    The `settle` s must be covered: scored samples no more than max_gap apart, up
+    to one at or past the end."""
+    start = None        # of the current unbroken stretch of good, gap-free samples
     for i in range(len(t)):
-        if bad[i]:
-            continue
-        j = np.searchsorted(t, t[i] + settle, side='right')
-        if t[min(j, len(t)) - 1] - t[i] >= settle - 1e-6 and not bad[i:j].any():
-            return max(0.0, t[i] - t0)
+        if start is not None and t[i] - t[i - 1] > max_gap:
+            start = None
+        if start is not None and t[i] > t[start] + settle + 1e-6:
+            return max(0.0, t[start] - t0)
+        if not e[i] < bar:
+            start = None
+        elif start is None:
+            start = i
+        if start is not None and t[i] >= t[start] + settle - 1e-6:
+            return max(0.0, t[start] - t0)
     return None
+
+
+def inside_2sigma(err, cov):
+    """Whether err lies in cov's 2-sigma ellipse. A covariance that is not positive
+    definite (singular, indefinite, not finite) describes no ellipse: None."""
+    if not np.isfinite(cov).all() or np.linalg.eigvalsh(cov)[0] <= 0:
+        return None
+    return bool(err @ np.linalg.solve(cov, err) <= CHI2_2SIGMA_2D)
 
 
 def score_run(bag, args, truth):
@@ -203,6 +225,7 @@ def score_run(bag, args, truth):
         return None
     e = np.hypot(px[m] - tr[m, 0], py[m] - tr[m, 1])
     r['n'] = int(m.sum())
+    r['scored_pct'] = 100 * m.mean()
     r['pos_mean_mm'] = 1000 * e.mean()
     r['pos_p95_mm'] = 1000 * np.percentile(e, 95)
     r['inside_bar_pct'] = 100 * (e < args.bar).mean()
@@ -212,7 +235,7 @@ def score_run(bag, args, truth):
         r['yaw_mean_deg'] = math.degrees(ey.mean())
         r['yaw_p95_deg'] = math.degrees(np.percentile(ey, 95))
         r['n_yaw'] = int(my.sum())
-    c = converge_time(path[m, 0], e, t0, args.bar, args.settle)
+    c = converge_time(path[m, 0], e, t0, args.bar, args.settle, 2 * args.max_gap)
     r['converge_s'] = c if c is not None else math.nan
 
     mo_s = mo[mo[:, 0] >= t0]
@@ -229,7 +252,7 @@ def score_run(bag, args, truth):
         r['fix_hz'] = (len(ps) - 1) / max(ps[-1, 0] - ps[0, 0], 1e-9)
         tp = truth_at(truth, ps[:, 0], args.max_gap)
         k = np.isfinite(tp[:, 0])
-        inside, inside_y, after = [], [], []
+        inside, inside_y, after, bad_cov = [], [], [], 0
         d = args.truth_offset
         t_conv = t0 + r['converge_s'] if math.isfinite(r['converge_s']) else math.inf
         for row, tru in zip(ps[k], tp[k]):
@@ -238,16 +261,18 @@ def score_run(bag, args, truth):
             jac = np.array([[1, 0, -d * math.sin(yaw)], [0, 1, d * math.cos(yaw)]])
             s2 = jac @ sig @ jac.T
             ev = np.array(offset_point(x, y, yaw, d)) - tru[:2]
-            try:
-                inside.append(float(ev @ np.linalg.solve(s2, ev)) <= CHI2_2SIGMA_2D)
-            except np.linalg.LinAlgError:
-                inside.append(False)       # a singular covariance claims certainty
+            hit = inside_2sigma(ev, s2)
+            bad_cov += hit is None
+            inside.append(bool(hit))       # an invalid covariance is not an honest one
             after.append(row[0] >= t_conv)
-            if math.isfinite(tru[2]) and caa > 0:
-                inside_y.append(abs(wrap(yaw - tru[2])) <= 2 * math.sqrt(caa))
+            if math.isfinite(tru[2]):
+                inside_y.append(caa > 0 and abs(wrap(yaw - tru[2])) <= 2 * math.sqrt(caa))
         if inside:
             r['cov_xy_pct'] = 100 * np.mean(inside)
             r['n_fix_scored'] = len(inside)
+            if bad_cov:
+                print(f'{r["run"]}: WARNING {bad_cov} of {len(inside)} fixes have an invalid xy '
+                      'covariance; they count as outside 2 sigma', file=sys.stderr)
             a = np.array(after)
             if a.any():
                 r['cov_xy_conv_pct'] = 100 * np.array(inside)[a].mean()
@@ -271,7 +296,8 @@ def score_run(bag, args, truth):
     return r
 
 
-COLS = [('pos_mean_mm', 'pos mean mm', 1), ('pos_p95_mm', 'pos p95 mm', 1),
+COLS = [('scored_pct', 'scored %', 1),
+        ('pos_mean_mm', 'pos mean mm', 1), ('pos_p95_mm', 'pos p95 mm', 1),
         ('inside_bar_pct', '<bar %', 1), ('yaw_mean_deg', 'yaw mean deg', 2),
         ('yaw_p95_deg', 'yaw p95 deg', 2), ('step_max_mm', 'step max mm', 1),
         ('step_p95_mm', 'step p95 mm', 1), ('ystep_max_deg', 'ystep max deg', 2),
@@ -300,7 +326,8 @@ def main():
     ap.add_argument('--settle', type=float, default=2.0,
                     help='seconds inside --bar that count as converged (default 2)')
     ap.add_argument('--max-gap', type=float, default=0.15,
-                    help='use truth only within this many seconds of a truth sample')
+                    help='use truth only where the samples before and after are both within '
+                         'this many seconds')
     ap.add_argument('--csv', help='append one row per run to this CSV')
     args = ap.parse_args()
 
@@ -334,9 +361,14 @@ def main():
 
     if args.csv:
         keys = ['run', 'n', 'seeds'] + [k for k, _, _ in COLS]
+        fields = ['pose_topic'] + keys
         new = not os.path.exists(args.csv)
+        if not new:
+            with open(args.csv, newline='') as fh:
+                if next(csv.reader(fh), None) != fields:
+                    sys.exit(f'{args.csv} has other columns, so nothing was appended; use a new file')
         with open(args.csv, 'a', newline='') as fh:
-            wr = csv.DictWriter(fh, fieldnames=['pose_topic'] + keys, extrasaction='ignore')
+            wr = csv.DictWriter(fh, fieldnames=fields, extrasaction='ignore')
             if new:
                 wr.writeheader()
             for r in runs:

@@ -11,7 +11,8 @@ rows with exactly one obstacle are used.
 
 The survey->map transform comes from ``still_stop_fits.py --registration-out``,
 i.e. from localizer-free scan fits at stickers, never from AMCL or the particle
-filter output being scored.
+filter output being scored. ``--registration`` also takes the ``receipt.yaml`` of
+``still_stop_fits.py --protocol``, and refuses one whose verdict is not PASS.
 
 The camera gives no heading. Where the car drives forward along a nearly
 straight path, the centroid's direction of travel is the heading: the centroid
@@ -60,6 +61,19 @@ def load_cam(path):
                  'obstacles.0.position.x/y)')
     a = np.array(sorted(rows))
     return a[np.concatenate([[True], np.diff(a[:, 0]) > 0])]
+
+
+def load_registration(path):
+    """The survey->map fit: the ``--registration-out`` YAML, or the ``fit`` block of a
+    protocol receipt, which must have passed."""
+    with open(path) as fh:
+        reg = yaml.safe_load(fh)
+    if 'fit' in reg:
+        reg = reg['fit']
+        if reg.get('verdict') != 'PASS':
+            sys.exit(f'{path}: the survey fit did not pass (verdict {reg.get("verdict")})')
+        reg['stickers'] = reg['n_fit_gated']
+    return reg
 
 
 def window_heading(t, x, y, half, min_speed, max_curv, min_pts=5):
@@ -113,7 +127,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('cam_csv')
-    ap.add_argument('--registration', required=True, help='YAML from still_stop_fits.py')
+    ap.add_argument('--registration', required=True,
+                    help='registration YAML or protocol receipt.yaml from still_stop_fits.py')
     ap.add_argument('--out', default='cam1_truth.csv')
     ap.add_argument('--odom-bag', help='held-out bag; masks reversing out of the heading')
     ap.add_argument('--assume-forward', action='store_true',
@@ -131,7 +146,7 @@ def main():
     if not args.odom_bag and not args.assume_forward:
         ap.error('--odom-bag is required to mask reversing (or pass --assume-forward)')
 
-    reg = yaml.safe_load(open(args.registration))
+    reg = load_registration(args.registration)
     th, tx, ty = float(reg['theta_rad']), float(reg['tx']), float(reg['ty'])
     cam = load_cam(args.cam_csv)
     t = cam[:, 0] - args.stamp_lag

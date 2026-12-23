@@ -107,6 +107,7 @@ def main():
         sc = np.array([r['score'] for r in rs])
         xy = np.array([[r['x'], r['y']] for r in rs])
         yw = np.array([r['yaw_deg'] for r in rs])
+        yw = (yw - yw[0] + 180.0) % 360.0 - 180.0      # so a spread across +-180 stays small
         print(f'  {k}: n={len(rs)} score {sc.mean():.4f} +- {sc.std():.4f} (range '
               f'{np.ptp(sc):.4f}), pose spread {1000 * np.ptp(xy, 0).max():.0f} mm '
               f'{np.ptp(yw):.2f} deg, min gap ' +
