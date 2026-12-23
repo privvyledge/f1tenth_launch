@@ -66,9 +66,12 @@ except ImportError:  # pragma: no cover - depends on the ROS environment
 # baseline the car had already stopped using -- it read ~1.22 where the same fit
 # against the real configured value reads ~0.99. Corrected 2026-09-07. Any k
 # quoted from an older run must be recomputed, not carried over.
-CFG_SPEED_GAIN = 3750.0
+#
+# For a bag recorded with other values, pass --cfg-speed-gain, --cfg-steer-gain
+# and --cfg-steer-offset. Before 2026-12-18 the car ran 3750 and 0.56.
+CFG_SPEED_GAIN = 3940.0
 CFG_STEER_GAIN = -1.1448
-CFG_STEER_OFFSET = 0.56
+CFG_STEER_OFFSET = 0.550
 CFG_SERVO_MIN = 0.08
 CFG_SERVO_MAX = 0.92
 
@@ -306,8 +309,6 @@ def erpm_transport_delay(t_cmd, erpm_cmd, t_meas, erpm_meas, keep_mask,
     c = np.interp(tu, t_cmd, erpm_cmd)
     m = np.interp(tu, t_meas, erpm_meas)
     good = keep_mask(tu)
-    c = np.where(good, c, 0.0)
-    m = np.where(good, m, 0.0)
 
     # Correlate the *derivative*, not the level. Commanded and measured ERPM
     # share a slow envelope that is near-identical at every lag, which leaves the
@@ -317,17 +318,25 @@ def erpm_transport_delay(t_cmd, erpm_cmd, t_meas, erpm_meas, keep_mask,
     # that can locate a delay at all.
     c = np.diff(c, prepend=c[0])
     m = np.diff(m, prepend=m[0])
-    c = c - c.mean()
-    m = m - m.mean()
-    if np.std(c) < 1e-9 or np.std(m) < 1e-9:
-        return {"delay_s": float("nan"), "peak_corr": float("nan")}
+    # Excluded samples are left out pair by pair at each lag. Zero-filling them
+    # before differencing would put an edge at the same instant in both series,
+    # and enough of those pull the best lag to zero.
+    ok = good & np.concatenate([[True], good[:-1]])
+    min_pairs = int(grid_hz)        # 1 s; a handful of pairs correlates by chance
+    if ok.sum() < min_pairs or np.std(c[ok]) < 1e-9 or np.std(m[ok]) < 1e-9:
+        return {"delay_s": float("nan"), "peak_corr": float("nan"), "profile": {},
+                "core_sample_period_ms": 1000.0 * float(np.median(np.diff(t_meas)))}
 
     n_max = int(max_lag_s * grid_hz)
     lags = np.arange(0, n_max + 1)
     scores = []
     for k in lags:
-        a = c[: len(c) - k] if k else c
-        b = m[k:] if k else m
+        w = ok[: len(ok) - k] & ok[k:]
+        if w.sum() < min_pairs:
+            scores.append(0.0)
+            continue
+        a, b = c[: len(c) - k][w], m[k:][w]
+        a, b = a - a.mean(), b - b.mean()
         denom = np.linalg.norm(a) * np.linalg.norm(b)
         scores.append(float(np.dot(a, b) / denom) if denom > 0 else 0.0)
     scores = np.array(scores)
@@ -350,7 +359,7 @@ def erpm_transport_delay(t_cmd, erpm_cmd, t_meas, erpm_meas, keep_mask,
 
 def dump_samples(out_dir: str, bag_name: str, steer_best: dict, primary: str,
                  t_s, psi_s, v_s, servo_s, keep,
-                 t_core, erpm_meas, speed_samples: dict) -> None:
+                 t_core, erpm_meas, speed_samples: dict, configured: dict) -> None:
     """Write the samples the fit actually scored, for a plotting script to draw.
 
     This exists so `plot_actuators.py` does not have to re-read the bag and
@@ -374,6 +383,7 @@ def dump_samples(out_dir: str, bag_name: str, steer_best: dict, primary: str,
         "fit_delay_s": steer_best["delay_s"], "fit_tau_s": steer_best["tau_s"],
         "primary_speed_ref": primary,
         "bag": bag_name,
+        **{f"cfg_{k}": v for k, v in configured.items()},
     }
     for name, (v_on_core, mask) in speed_samples.items():
         arrays[f"speed_{name}_v"] = v_on_core
@@ -622,7 +632,9 @@ def analyse(bag: str, ns: str, args) -> dict:
     if getattr(args, "dump_samples", None):
         dump_samples(args.dump_samples, Path(bag).name, steer_best, primary,
                      t_s, psi_s, v_s, servo_s, keep,
-                     t_core, erpm_meas, speed_samples)
+                     t_core, erpm_meas, speed_samples,
+                     {"steer_gain": args.cfg_steer_gain, "steer_offset": args.cfg_steer_offset,
+                      "speed_gain": args.cfg_speed_gain})
 
     n_core_dropped = int(drop.sum())
     n_sat = int(sat.sum())
@@ -651,14 +663,14 @@ def analyse(bag: str, ns: str, args) -> dict:
             "implied": {
                 "steering_angle_to_servo_gain": 1.0 / steer_best["a"],
                 "steering_angle_to_servo_offset": steer_best["s0"],
-                "k_vs_configured": steer_best["a"] / (1.0 / CFG_STEER_GAIN),
+                "k_vs_configured": steer_best["a"] / (1.0 / args.cfg_steer_gain),
             },
         },
         "speed": speed_fits,
         "configured": {
-            "steering_angle_to_servo_gain": CFG_STEER_GAIN,
-            "steering_angle_to_servo_offset": CFG_STEER_OFFSET,
-            "speed_to_erpm_gain": CFG_SPEED_GAIN,
+            "steering_angle_to_servo_gain": args.cfg_steer_gain,
+            "steering_angle_to_servo_offset": args.cfg_steer_offset,
+            "speed_to_erpm_gain": args.cfg_speed_gain,
             "servo_min": args.servo_min,
             "servo_max": args.servo_max,
         },
@@ -707,9 +719,9 @@ def report(r: dict) -> None:
     print(f"    a  = {b['a']:.4f} rad per servo unit    s0 = {b['s0']:.4f} servo")
     imp = s["implied"]
     print(f"    -> steering_angle_to_servo_gain   {imp['steering_angle_to_servo_gain']:+.4f} "
-          f"(configured {CFG_STEER_GAIN})")
+          f"(configured {r['configured']['steering_angle_to_servo_gain']})")
     print(f"    -> steering_angle_to_servo_offset {imp['steering_angle_to_servo_offset']:.4f} "
-          f"(configured {CFG_STEER_OFFSET})")
+          f"(configured {r['configured']['steering_angle_to_servo_offset']})")
     print(f"    -> k vs configured (achieved/commanded) {imp['k_vs_configured']:.4f}")
     for side, d in s["sides"].items():
         if d.get("skipped"):
@@ -748,6 +760,12 @@ def main() -> int:
     ap.add_argument("--ns", default="/gosling1")
     ap.add_argument("--wheelbase", type=float, default=0.256,
                     help="metres, rear axle to front axle")
+    ap.add_argument("--cfg-speed-gain", type=float, default=CFG_SPEED_GAIN,
+                    help="speed_to_erpm_gain the bag was recorded with")
+    ap.add_argument("--cfg-steer-gain", type=float, default=CFG_STEER_GAIN,
+                    help="steering_angle_to_servo_gain the bag was recorded with")
+    ap.add_argument("--cfg-steer-offset", type=float, default=CFG_STEER_OFFSET,
+                    help="steering_angle_to_servo_offset the bag was recorded with")
     ap.add_argument("--servo-min", type=float, default=CFG_SERVO_MIN)
     ap.add_argument("--servo-max", type=float, default=CFG_SERVO_MAX)
     ap.add_argument("--settle-s", type=float, default=5.0)

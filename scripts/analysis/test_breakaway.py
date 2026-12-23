@@ -140,3 +140,19 @@ def test_main_end_to_end(tmp_path, monkeypatch, capsys):
     rev = out.split('reverse start:')[1].split()[0]
     assert float(fwd) == pytest.approx(394, abs=12)
     assert float(rev) == pytest.approx(-394, abs=12)
+
+
+def test_ramp_cut_off_by_the_end_of_the_bag_is_left_out(tmp_path, monkeypatch, capsys):
+    t = np.arange(0.0, 30.0, POLL)
+    tc = np.arange(0.0, 30.0, CMD_DT)
+    cmd = ramp_cmd(tc, 5.0, 4.0, 0.4) + ramp_cmd(tc, 25.0, 4.0, 0.4)
+    disp = car(t, lambda x: np.interp(x, tc, cmd), 0.2, 0.1, 0.15)
+    monkeypatch.setattr(breakaway, 'read_bag', lambda *a: {
+        'core': np.column_stack([t, disp]), 'cmd': np.column_stack([tc, cmd])})
+    log = tmp_path / 'ramps.csv'
+    log.write_text('label,ramp,direction,peak,ramp_s,t_start,t_end,completed\n'
+                   'a,1,fwd,0.4,4,5.0,13.0,1\na,2,fwd,0.4,4,25.0,33.0,1\n')
+    monkeypatch.setattr(sys, 'argv', ['breakaway.py', 'bag', '--ramps', str(log)])
+    breakaway.main()
+    out = capsys.readouterr().out
+    assert 'Ramps (1 in the bag' in out and '\n       a 1' in out and 'a 2' not in out

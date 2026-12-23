@@ -46,12 +46,14 @@ except ImportError:  # pragma: no cover - depends on the ROS environment
     sys.exit("rosbag2_py/rclpy not importable -- source the ROS 2 overlay first")
 
 
-# Defaults mirror config/vehicle/vesc.yaml as configured at record time, and
-# launch/vehicle/vehicle.launch.py for the rate limits.
-DEF_SPEED_GAIN = 3750.0
+# Defaults mirror the current config/vehicle/vesc.yaml, and
+# launch/vehicle/vehicle.launch.py for the rate limits. Pass the values a bag was
+# recorded with if they differ: before 2026-12-18 the car ran 3750 and 0.56, and
+# before 2026-08-07 a steering gain of -1.4.
+DEF_SPEED_GAIN = 3940.0
 DEF_SPEED_OFFSET = 0.0
-DEF_STEER_GAIN = -1.4
-DEF_STEER_OFFSET = 0.56
+DEF_STEER_GAIN = -1.1448
+DEF_STEER_OFFSET = 0.550
 DEF_SERVO_MIN = 0.08
 DEF_SERVO_MAX = 0.92
 DEF_MAX_ACCEL = 2.5      # m/s^2
@@ -145,7 +147,7 @@ def classify_channel(
     offset: float,
     tol: float,
     join_tol_ns: int,
-    rate_limit: float | None,
+    rate_limit: float | None,      # in command units per second
     bounds: tuple[float, float] | None,
 ) -> dict:
     """Join one driver output against its command and classify every sample."""
@@ -237,7 +239,7 @@ def analyse(bag: str, ns: str, args: argparse.Namespace) -> dict:
         args.speed_gain, args.speed_offset,
         tol=args.erpm_tol,
         join_tol_ns=join_tol_ns,
-        rate_limit=args.max_accel * args.speed_gain if args.max_accel > 0 else None,
+        rate_limit=args.max_accel if args.max_accel > 0 else None,
         bounds=None,
     )
     steer_res = classify_channel(
@@ -246,8 +248,7 @@ def analyse(bag: str, ns: str, args: argparse.Namespace) -> dict:
         args.steer_gain, args.steer_offset,
         tol=args.servo_tol,
         join_tol_ns=join_tol_ns,
-        rate_limit=(args.max_steering_rate * abs(args.steer_gain)
-                    if args.max_steering_rate > 0 else None),
+        rate_limit=args.max_steering_rate if args.max_steering_rate > 0 else None,
         bounds=(args.servo_min, args.servo_max),
     )
 

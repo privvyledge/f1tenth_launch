@@ -271,7 +271,7 @@ def main():
                   f'{f(vp / vs if vs and vp else None, 7, 2)}')
 
     if args.ramps:
-        rows = [r for r in read_log(args.ramps, 'ramp') if r['t0'] >= t[0] and r['t0'] <= t[-1]]
+        rows = [r for r in read_log(args.ramps, 'ramp') if r['t0'] >= t[0] and r['t1'] <= t[-1]]
         slope_erpm = [r['peak'] / r['ramp_s'] * g for r in rows if r['ramp_s']]
         print(f'\nRamps ({len(rows)} in the bag; command slope '
               f'{slope_erpm[0] if slope_erpm else math.nan:.0f} ERPM/s; ERPM at each event)')

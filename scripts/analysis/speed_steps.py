@@ -76,9 +76,14 @@ def path_speed(t, xy, a, b):
     return float(np.sum(np.hypot(*np.diff(p, axis=0).T)) / (tt[-1] - tt[0]))
 
 
-def net_len(t, xy, a, b):
-    tt, p = sel(t, xy, a, b)
-    return float(np.hypot(*(p[-1] - p[0]))) if len(tt) >= 2 else None
+def counts_and_metres(t_core, disp, t_odo, xy, a, b):
+    """Net tachometer counts and net odometry distance between the same two instants:
+    the first and last odometry samples in [a, b] that the tachometer also covers."""
+    tt, p = sel(t_odo, xy, max(a, t_core[0]), min(b, t_core[-1]))
+    if len(tt) < 2 or tt[-1] - tt[0] < 0.5:
+        return None, None
+    c0, c1 = np.interp([tt[0], tt[-1]], t_core, disp)
+    return float(c1 - c0), float(np.hypot(*(p[-1] - p[0])))
 
 
 def read_tape(path):
@@ -257,8 +262,8 @@ def main():
         for k in odo:
             r['v_' + k] = path_speed(d[k][:, 0], d[k][:, 1:3], a, b)
         v_ref = r.get('v_vslam') or r.get('v_rf2o') or (r['erpm_tach'] or 0) / CFG_GAIN_SPEED
-        dl = net_len(d['vslam'][:, 0], d['vslam'][:, 1:3], a, b) if 'vslam' in d else None
-        dcnt = float(sel(t_c, disp, a, b)[1][-1] - sel(t_c, disp, a, b)[1][0])
+        dcnt, dl = (counts_and_metres(t_c, disp, d['vslam'][:, 0], d['vslam'][:, 1:3], a, b)
+                    if 'vslam' in d else (None, None))
         r['cnt_m'] = dcnt / dl if dl else None
         r['gain'] = r['cnt_m'] * 60.0 / args.cpr if r['cnt_m'] else None
         r['yaw_imu'] = (float(np.mean(args.imu_sign * sel(d['imu'][:, 0], d['imu'][:, 1], a, b)[1]))

@@ -49,10 +49,8 @@ OK = "#1c7c46"
 # Per-bag scatter colours, in argument order.
 BAG_COLOURS = ["#2b6cb0", OK, "#8c5bb0", "#b07d2b"]
 
-# config/vehicle/vesc.yaml, as configured on the car. Kept here rather than
-# imported from fit_actuators.py so this script needs no ROS environment. If
-# vesc.yaml is recalibrated, both copies move -- fit_actuators.py's `configured`
-# JSON block records which values a given run was scored against.
+# The configured map comes from the dump, which carries the values its fit was
+# scored against. These are for dumps written before it did; the car ran them then.
 CFG_STEER_GAIN = -1.1448
 CFG_STEER_OFFSET = 0.56
 CFG_SPEED_GAIN = 3750.0
@@ -101,16 +99,19 @@ def chart_steer(dumps, args):
 
     # The configured map, over the full mechanical travel.
     xs = np.linspace(CFG_SERVO_MIN, CFG_SERVO_MAX, 200)
-    ax.plot(xs, (xs - CFG_STEER_OFFSET) / CFG_STEER_GAIN, color=ACCENT,
-            linewidth=1.8, linestyle="--", zorder=6,
-            label=f"configured  (gain {CFG_STEER_GAIN}, offset {CFG_STEER_OFFSET})")
+    for gain, offset in sorted({(float(d.get("cfg_steer_gain", CFG_STEER_GAIN)),
+                                 float(d.get("cfg_steer_offset", CFG_STEER_OFFSET)))
+                                for _, d in dumps}):
+        ax.plot(xs, (xs - offset) / gain, color=ACCENT,
+                linewidth=1.8, linestyle="--", zorder=6,
+                label=f"configured  (gain {gain}, offset {offset})")
+        ax.axvline(offset, color=RULE, linewidth=0.9, linestyle=":", zorder=1)
 
     for bound, tag in ((CFG_SERVO_MIN, "servo_min"), (CFG_SERVO_MAX, "servo_max")):
         ax.axvline(bound, color=RULE, linewidth=0.9, zorder=1)
         ax.annotate(tag, (bound, ax.get_ylim()[1]), fontsize=7, color=MUTED,
                     ha="center", va="bottom")
     ax.axhline(0, color=RULE, linewidth=0.9, zorder=1)
-    ax.axvline(CFG_STEER_OFFSET, color=RULE, linewidth=0.9, linestyle=":", zorder=1)
 
     ax.set_xlabel("servo position command (lagged), servo units", fontsize=9, color=FG)
     ax.set_ylabel("achieved road-wheel angle, rad\n(from measured yaw rate)",
@@ -154,8 +155,9 @@ def chart_speed(dumps, args):
     spans = [d[f"speed_{n}_v"][d[f"speed_{n}_mask"].astype(bool)] for n in refs]
     xs = np.array([float(min(x.min() for x in spans)),
                    float(max(x.max() for x in spans))])
-    ax.plot(xs, CFG_SPEED_GAIN * xs, color=ACCENT, linewidth=1.8, linestyle="--",
-            zorder=6, label=f"configured: {CFG_SPEED_GAIN:.0f} erpm per m/s")
+    gain = float(d.get("cfg_speed_gain", CFG_SPEED_GAIN))
+    ax.plot(xs, gain * xs, color=ACCENT, linewidth=1.8, linestyle="--",
+            zorder=6, label=f"configured: {gain:.0f} erpm per m/s")
 
     ax.set_xlabel("ground speed reference, m/s", fontsize=9, color=FG)
     ax.set_ylabel("measured ERPM (vehicle/sensors/core)", fontsize=9, color=FG)

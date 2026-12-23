@@ -69,6 +69,9 @@ def load(bag, ns):
     return {k: np.array(v, float) for k, v in raw.items() if v}
 
 
+OVERSHOOT_S = 1.0     # overshoot is the peak up to this long after reaching 90 %
+
+
 def tach_erpm(t, disp, cpr):
     """ERPM from one-sample tachometer differences, stamped at the midpoints."""
     return 0.5 * (t[1:] + t[:-1]), np.diff(disp) / np.diff(t) * 60.0 / cpr
@@ -115,7 +118,8 @@ def step_report(bag, d, args):
         r90 = np.where(yy >= 0.9 * y_t)[0]
         t10 = (tt[r10[0]] - t0) * 1e3 if len(r10) else float('nan')
         t90 = (tt[r90[0]] - t0) * 1e3 if len(r90) else float('nan')
-        os_ = (float(np.max(yy[: (r90[0] if len(r90) else 0) + 50])) - y_t) / y_t * 100 if len(r90) else float('nan')
+        os_ = ((float(np.max(yy[tt <= tt[r90[0]] + OVERSHOOT_S])) - y_t) / y_t * 100
+               if len(r90) else float('nan'))
         lag = ''
         if cmd >= args.min_erpm:
             g = np.arange(t0, t0 + 0.8, 1 / GRID_HZ)
