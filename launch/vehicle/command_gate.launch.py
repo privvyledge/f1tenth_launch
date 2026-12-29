@@ -1,6 +1,6 @@
 # todo: create a separate container for the VESCs.
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
@@ -14,12 +14,33 @@ def launch_setup(context, *args, **kwargs):
     require_heartbeat = LaunchConfiguration('command_gate_require_heartbeat').perform(context).lower() == 'true'
     require_enable = LaunchConfiguration('command_gate_require_enable').perform(context).lower() == 'true'
 
-    params = [config, {'require_heartbeat': require_heartbeat, 'require_enable': require_enable}]
+    launch_gamepad_guard = LaunchConfiguration('launch_gamepad_guard').perform(context).lower() == 'true'
+
+    overrides = {'require_heartbeat': require_heartbeat, 'require_enable': require_enable}
+    guard = []
+    if launch_gamepad_guard and require_heartbeat:
+        # The gate listens to the guard instead of to joy_teleop, so without a running guard it stays shut.
+        overrides['heartbeat_topic'] = 'command_gate/heartbeat_checked'
+        guard = [
+            Node(
+                package='f1tenth_stack',
+                executable='gamepad_guard',
+                name='gamepad_guard',
+                respawn=True,
+                respawn_delay=2.0,
+                output='screen',
+            )
+        ]
+    elif launch_gamepad_guard:
+        guard = [LogInfo(msg='WARNING: gamepad_guard not started, because the command gate does not require a '
+                             'heartbeat. A stalled gamepad link will not stop the car.')]
+
+    params = [config, overrides]
 
     if use_composition:
         # Use component_container (single-threaded executor per component) — CommandGateNode
         # is not thread-safe and must not be loaded into a multi-threaded executor container.
-        return [
+        return guard + [
             ComposableNodeContainer(
                 name='command_gate_container',
                 namespace='',
@@ -37,7 +58,7 @@ def launch_setup(context, *args, **kwargs):
             )
         ]
 
-    return [
+    return guard + [
         Node(
             package='command_gate',
             executable='command_gate_node',
@@ -69,5 +90,11 @@ def generate_launch_description():
             'command_gate_require_enable',
             default_value='False',
             description='Gate starts closed; open with /command_gate/set_enabled std_srvs/SetBool {data: true}'),
+        DeclareLaunchArgument(
+            'launch_gamepad_guard',
+            default_value='False',
+            description='Start gamepad_guard, which cuts the heartbeat and commands zero speed when the '
+                        "gamepad's Bluetooth link stalls. Needs one DualSense gamepad on Bluetooth and "
+                        'command_gate_require_heartbeat:=True'),
         OpaqueFunction(function=launch_setup),
     ])

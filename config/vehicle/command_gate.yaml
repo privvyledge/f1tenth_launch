@@ -7,6 +7,7 @@
     # joy_teleop.yaml). Do NOT point this back at `teleop`: teleop goes silent by design
     # while button 5 is held (that silence triggers the mux handover), so a teleop
     # heartbeat closes the gate ~1 s into every autonomous handover (bug-048).
+    # command_gate.launch.py overrides this with command_gate/heartbeat_checked when it starts gamepad_guard.
     heartbeat_topic: command_gate/heartbeat
     heartbeat_type: std_msgs/msg/Float64
     require_enable: false
